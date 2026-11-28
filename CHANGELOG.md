@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.1
+
+- Fix a regression from 0.3.0: `/compact-model` and `/compact-model off` still called the record helper with its old three-argument shape, so every pin reported "not persisted" and the route it wrote was unreadable on resume. Both call sites now pass the record type, and a host test asserts the written record.
+- Put command warnings on their own lines. A command row only becomes expandable when its text contains a line break, so a long single-line notice was clipped with no way to read it.
+
 ## 0.3.0
 
 - Show which model wrote each compaction: the host records provider, model, automatic/manual and whether the router rerouted the summary in a log-only `plugin:` record, and a client conversation Definition renders one line under the existing compaction marker. The line never enters a model request.

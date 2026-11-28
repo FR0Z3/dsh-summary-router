@@ -682,7 +682,7 @@ export function apply(ctx, rawConfig) {
         if (keyword === 'off') {
           state.override = undefined
           state.overrideLoaded = true
-          const persisted = await appendRecord(ctx, session, { cleared: true })
+          const persisted = await appendRecord(ctx, session, RECORD, { cleared: true })
           return {
             kind: 'success',
             text: 'This session uses the configured compaction chain again.'
@@ -733,12 +733,18 @@ export function apply(ctx, rawConfig) {
         const selection = { switchRoutes: [route], pressureRoutes: [route], sessionFirst: false }
         state.override = normalizeSessionOverride(selection)
         state.overrideLoaded = true
-        const persisted = await appendRecord(ctx, session, selection)
+        const persisted = await appendRecord(ctx, session, RECORD, selection)
+        // A command row only becomes expandable (clickable) when its text holds
+        // a line break; warnings on their own lines therefore stay readable
+        // instead of being clipped by the row's one-line summary.
+        const notices = []
+        const warning = fitWarning(ctx, session, route, info, normalizeConfig(rawConfig).safetyMarginTokens)
+        if (warning !== '') notices.push(warning.trim())
+        if (!persisted) notices.push('Not persisted: the session log could not be written.')
         return {
           kind: 'success',
           text: `Compaction summaries for this session now use ${routeLabel(route)}.`
-            + `${fitWarning(ctx, session, route, info, normalizeConfig(rawConfig).safetyMarginTokens)}`
-            + `${persisted ? '' : ' (not persisted: the session log could not be written)'}`,
+            + (notices.length === 0 ? '' : `\n${notices.join('\n')}`),
         }
       },
     }))

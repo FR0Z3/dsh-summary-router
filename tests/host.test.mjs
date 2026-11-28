@@ -467,6 +467,8 @@ test('the command rejects extra tokens and accepts a case-insensitive off', asyn
 })
 
 test('the session command pins a route and clears it again', async () => {
+  const records = []
+  setRecordWriter((session, type, data) => records.push({ type, data }))
   const fx = harness({ pressureRoutes: [{ provider: 'cheap', model: 'small' }] })
   const session = sessionOf()
   fx.sessions.set('s1', session)
