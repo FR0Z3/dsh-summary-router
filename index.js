@@ -29,6 +29,9 @@ const ROUTED = Symbol.for('dsh-summary-router.routed')
 /** Plugin-record type carrying the per-session selection, safe to replay on resume. */
 const RECORD = 'plugin:dsh-summary-router/selected'
 
+/** Plugin-record type carrying one finished compaction, for its transcript row. */
+const COMPACTED_RECORD = 'plugin:dsh-summary-router/compacted'
+
 /** Prefix every diagnostic this plugin writes shares. */
 const SCOPE = 'summary router'
 
@@ -64,6 +67,8 @@ export const Config = z.object({
   pressureRoutes: z.array(routeSchema).default([]).volatile(),
   /** Post one notice line into the session when a summary is rerouted. */
   announceReroute: z.boolean().default(false).volatile(),
+  /** Record each compaction's summary model for the transcript row. */
+  inlineModel: z.boolean().default(true).volatile(),
   workspaces: z.array(z.object({
     path: z.string().required(),
     enabled: z.boolean(),
@@ -77,6 +82,14 @@ export const Config = z.object({
 })
 
 export const inject = ['llm', 'sessions', 'agents']
+
+/** Test seam: replaces the lazily resolved plugin-record writer. */
+let recordWriter
+
+/** Replace the record writer (tests only). */
+export function setRecordWriter(writer) {
+  recordWriter = writer
+}
 
 /** Test seam: replaces the lazily resolved user-message factory. */
 let announceFactory
@@ -202,13 +215,17 @@ function routesOf(ctx, session) {
  * containing an unknown type replayable; it is imported lazily so the host half
  * still loads in a profile that resolves the session package differently.
  */
-async function appendRecord(ctx, session, data) {
+async function appendRecord(ctx, session, type, data) {
   try {
+    if (recordWriter !== undefined) {
+      recordWriter(session, type, data)
+      return true
+    }
     const { appendPluginRecord } = await import('@deepseek-ai/dsh-session')
-    appendPluginRecord(session, RECORD, data)
+    appendPluginRecord(session, type, data)
     return true
   } catch (error) {
-    ctx.logger.warn(`${SCOPE}: could not record the session route (${errorMessage(error)})`)
+    ctx.logger.warn(`${SCOPE}: could not record "${type}" (${errorMessage(error)})`)
     return false
   }
 }
@@ -390,11 +407,13 @@ async function* routeCompaction(ctx, config, plan, options, state) {
     // the durable compaction/summary event names the model that wrote it. Its
     // `maxTokens` field is owned by the backend config, so a per-route cap is
     // reported here instead of rewritten onto a request the caller still reads.
+    const chosenBefore = `${options.provider}\u0000${options.model}`
     try {
       options.provider = route.provider
       options.model = route.model
       if (route.reasoningEffort !== undefined) options.reasoningEffort = route.reasoningEffort
     } catch { /* a frozen caller-owned request keeps its own route */ }
+    if (`${route.provider}\u0000${route.model}` !== chosenBefore) state.reroutedAt = Date.now()
     state.failure = undefined
     if (config.announceReroute && options.sessionId !== undefined) {
       // Posted once the compaction transaction closes, so the notice lands after
@@ -533,22 +552,58 @@ export function apply(ctx, rawConfig) {
 
   // A manual `/compact` runs outside the request path, so the session log is the
   // only evidence that this summary is not the model-switch one. `compaction/start`
-  // carries the initiating command id for exactly that transaction.
+  // carries the initiating command id for exactly that transaction. The same
+  // listener keeps the transaction's summary facts so its end can record which
+  // model wrote the summary — a log-only record the transcript renders.
   ctx.on('session/event', (session, event) => {
     if (session === undefined) return
+    const state = stateFor(session)
     if (event?.type === 'compaction/start') {
-      stateFor(session).manualCompaction = event.data?.sourceCommandId !== undefined
-    } else if (event?.type === 'compaction/end') {
-      const state = stateFor(session)
-      state.manualCompaction = false
-      const pending = state.pendingAnnounce
-      state.pendingAnnounce = undefined
-      // A failed transaction keeps the notice out of the transcript, and an old
-      // pending notice must not attach itself to some later compaction.
-      if (pending !== undefined && event.data?.error === undefined && Date.now() - pending.at < 300000) {
-        void announceRoute(ctx, pending.sessionId, pending.text)
-      }
+      state.manualCompaction = event.data?.sourceCommandId !== undefined
+      state.summary = undefined
+      return
     }
+    if (event?.type === 'compaction/summary') {
+      state.summary = {
+        compactionId: event.data?.compactionId,
+        provider: event.data?.provider,
+        model: event.data?.model,
+      }
+      return
+    }
+    if (event?.type !== 'compaction/end') return
+    state.manualCompaction = false
+    const summary = state.summary !== undefined && state.summary.compactionId === event.data?.compactionId
+      ? state.summary
+      : undefined
+    state.summary = undefined
+    const pending = state.pendingAnnounce
+    state.pendingAnnounce = undefined
+    // A failed transaction keeps the notice out of the transcript, and an old
+    // pending notice must not attach itself to some later compaction.
+    if (pending !== undefined && event.data?.error === undefined && Date.now() - pending.at < 300000) {
+      void announceRoute(ctx, pending.sessionId, pending.text)
+    }
+    if (summary === undefined || summary.provider === undefined || event.data?.error !== undefined) return
+    let config
+    try {
+      config = normalizeConfig(rawConfig)
+    } catch {
+      return
+    }
+    if (!config.inlineModel) return
+    const routed = state.reroutedAt !== undefined && Date.now() - state.reroutedAt < 5000
+    state.reroutedAt = undefined
+    const payload = {
+      compactionId: event.data.compactionId,
+      provider: summary.provider,
+      model: summary.model,
+      manual: event.data.sourceCommandId !== undefined,
+      ...(routed ? { routed: true } : {}),
+    }
+    // Appending inside this dispatch is a reentrant write; the record lands once
+    // the publication boundary closes.
+    queueMicrotask(() => { void appendRecord(ctx, session, COMPACTED_RECORD, payload) })
   })
 
   ctx.on('llm/stream', (options, next) => {

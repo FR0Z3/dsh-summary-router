@@ -65,6 +65,7 @@ const options = { provider, model, messages, maxTokens, sessionId, purpose: 'com
 | `attemptTimeoutMs` | 单次尝试空闲超时，默认 120000 |
 | `failureBackoffMs` | 全失败后的冷却，默认 60000 |
 | `announceReroute` | 摘要改由别的模型写时，在会话里留一行提示（`form: 'notice'` 的 user message，进入模型上下文；默认关） |
+| `inlineModel` | 每次压缩结束后写一条 `plugin:dsh-summary-router/compacted` 记录（provider / model / 是否手动 / 是否改道），供会话流在「已压缩」标记下渲染一行；只写日志，不进模型上下文（默认开） |
 
 会话级覆盖由命令写入会话日志（`plugin:dsh-summary-router/selected`，`ignorable` 标记，随会话恢复）。
 

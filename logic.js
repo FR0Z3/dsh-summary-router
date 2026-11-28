@@ -159,6 +159,8 @@ export function normalizeConfig(raw) {
     purposes,
     requireSession: liveValue(source.requireSession, DEFAULTS.requireSession) !== false,
     announceReroute: booleanValue(liveValue(source.announceReroute, undefined), false),
+    /** Record the model that wrote each compaction, for the transcript row. */
+    inlineModel: booleanValue(liveValue(source.inlineModel, undefined), true),
     global: {
       switchRoutes: chainOf(rawSwitch) ?? [],
       pressureRoutes: chainOf(rawPressure) ?? [],

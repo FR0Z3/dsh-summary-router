@@ -40,6 +40,8 @@
   "backoffHint": "Within the cool-down the same session fails fast; changing the rules clears it.",
   "announce": "Announce rerouted summaries",
   "announceHint": "Post one notice line when another model writes the summary. The line enters the model context.",
+  "inline": "Show the summary model under each compaction",
+  "inlineHint": "Adds one 'Summary by …' line per compaction; it is log-only and never enters the model request.",
   "purposes": "Auxiliary call purposes",
   "purposesHint": "Comma separated; the summarizer's purpose is compaction.",
   "commandTitle": "Session command",
@@ -47,5 +49,9 @@
   "sidebarTitle": "Summary router",
   "sidebarHint": "See and change the models compaction summaries use.",
   "saveFailed": "Save failed",
-  "notWritable": "This configuration is not writable."
+  "notWritable": "This configuration is not writable.",
+  "summaryBy": "Summary by",
+  "triggerAuto": "auto",
+  "triggerManual": "manual",
+  "rerouted": "routed by the router"
 }

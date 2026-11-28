@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0
+
+- Show which model wrote each compaction: the host records provider, model, automatic/manual and whether the router rerouted the summary in a log-only `plugin:` record, and a client conversation Definition renders one line under the existing compaction marker. The line never enters a model request.
+- Add the `inlineModel` switch (default on); nothing is recorded when it is off, and a client without the conversation node seat simply shows no line.
+- Keep the built-in marker intact: the Definition claims only this plugin's record type, never `compaction/*`.
+
 ## 0.2.1
 
 - `/compact-model` now validates a chosen reasoning effort against the route (`resolveCallConfig`) and warns when the current history no longer fits the pinned route's window, instead of leaving both failures to the first compaction attempt.

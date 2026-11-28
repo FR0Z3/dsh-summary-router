@@ -19,6 +19,7 @@ DSH writes compaction summaries with the session's routed model. At a model swit
 3. Routes are tried in order. Each one is checked against its own context window (messages + tool schemas + output cap + safety margin) and skipped when it cannot hold the request; each attempt has its own idle timeout.
 4. The first successful summary is handed back unchanged. Failed routes only log a warning with the usage they already burned.
 5. When every route fails, the call fails loudly (the message appears inside DSH's own compaction failure) and the session fails fast for the configured cool-down, so repeated steps do not spend money again; any configuration change re-arms it immediately.
+6. Each finished compaction also writes a log-only record (provider / model / automatic or manual / whether the router rerouted it), so the transcript can show one "Summary by …" line under the compaction marker. That record never enters a model request.
 
 ## What it does not do
 
@@ -41,6 +42,7 @@ Under **Settings → Summary router** (the plugin detail page's config tab shows
 | Per-workspace routing | add a workspace path with its own routes; an empty list inherits the global chain |
 | Per-session routing | run `/compact-model provider/model [effort]` in the session |
 | See when routing fires | turn on "Announce rerouted summaries"; each summary written by another model leaves one line in the session |
+| See which model wrote a compaction | "Show the summary model under each compaction" is on by default: every automatic and manual compaction adds one line under its marker — "Summary by provider/model · auto/manual", tagged when the router rerouted it |
 
 An empty chain means the trigger is not rerouted at all, exactly as if the plugin were absent.
 
@@ -80,6 +82,7 @@ Both plugins can stay enabled. The rule is decided by the route on the summary r
 - The plugin cannot fix an upstream gateway's own first-token limit; it switches to a route that does work.
 - After a successful reroute the plugin writes the actual route back onto that request, so `compaction/summary` names the model that really wrote the summary.
 - The line posted by "Announce rerouted summaries" enters the model context and is billed like any other line; it is off by default.
+- The "Summary by …" line is log-only and never enters the model request. It relies on the client conversation node extension; where that seat is missing the line is silently absent, and compactions from before this update are not backfilled.
 - Subagent sessions carry their own `sessionId` and are routed too; restrict them per workspace if that is unwanted.
 - Only tagged auxiliary calls are intercepted. A third-party compaction backend that builds its own call without the `compaction` purpose needs its purpose added to "Auxiliary call purposes".
 

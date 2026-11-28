@@ -40,6 +40,8 @@
   "backoffHint": "冷却期内同一会话直接失败，避免每个 step 反复重试；改动配置立即解除。",
   "announce": "在会话里提示改路由",
   "announceHint": "摘要改由别的模型写时，在会话里留一行提示（这一行会进入模型上下文）。",
+  "inline": "在压缩标记下显示摘要模型",
+  "inlineHint": "每次压缩（自动或手动）在会话流里多一行「摘要由 …」；这一行只写日志，不进模型上下文。",
   "purposes": "匹配的辅助调用类别",
   "purposesHint": "逗号分隔；摘要调用固定是 compaction。",
   "commandTitle": "会话内命令",
@@ -47,5 +49,9 @@
   "sidebarTitle": "摘要路由",
   "sidebarHint": "查看和修改压缩摘要使用哪些模型。",
   "saveFailed": "保存失败",
-  "notWritable": "当前配置不可写。"
+  "notWritable": "当前配置不可写。",
+  "summaryBy": "摘要由",
+  "triggerAuto": "自动",
+  "triggerManual": "手动",
+  "rerouted": "经摘要路由改道"
 }

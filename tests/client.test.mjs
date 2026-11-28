@@ -31,6 +31,7 @@ async function mountClient(value = {}, { writable = true } = {}) {
     mutate: async (ops, revision) => { writes.push({ ops, revision }); return true },
   }
   const registrations = []
+  const definitions = []
   const mod = factory(name => {
     assert.equal(name, 'react')
     return React
@@ -43,7 +44,7 @@ async function mountClient(value = {}, { writable = true } = {}) {
     },
     slots: {
       inject(name, run) {
-        assert.ok(['settings.section', 'plugins.bundle.config'].includes(name))
+        assert.ok(['settings.section', 'plugins.bundle.config', 'conversation.chat.node'].includes(name))
         run()
       },
       register(options, component) {
@@ -54,8 +55,14 @@ async function mountClient(value = {}, { writable = true } = {}) {
     get: key => (key === 'configForms'
       ? { get: id => (id === `include:${NS}` || id === NS ? store : undefined) }
       : undefined),
-    // BetterSidebar is third-party and absent in this profile.
-    inject() {},
+    // BetterSidebar is third-party and absent; uiConversation is always there.
+    inject(deps, callback) {
+      if (!deps.includes('uiConversation')) return
+      callback({
+        effect: run => run(),
+        uiConversation: { events: { register: definition => { definitions.push(definition); return () => {} } } },
+      })
+    },
   }
   mod.apply(ctx)
   const section = registrations.find(entry => entry.options.name === 'settings.section')
@@ -69,7 +76,7 @@ async function mountClient(value = {}, { writable = true } = {}) {
   await act(async () => {
     root = create(React.createElement(section.component, { view: 'page' }))
   })
-  return { root, writes }
+  return { root, writes, registrations, definitions }
 }
 
 const textOf = root => JSON.stringify(root.toJSON())
@@ -148,4 +155,43 @@ test('a disabled form refuses to write', async () => {
   const switches = root.root.findAll(node => node.props && node.props.role === 'switch')
   await act(async () => { switches[0].props.onClick() })
   assert.equal(writes.length, 0)
+})
+
+test('the compaction-route definition claims only its own record', async () => {
+  const { definitions } = await mountClient({})
+  const definition = definitions.find(entry => entry.kind === 'compaction-route')
+  assert.ok(definition, 'the conversation definition is registered')
+  assert.equal(definition.target, 'chat')
+  // The built-in compaction Definition owns compaction/*; claiming it would
+  // replace its marker row, so this one must ignore those events.
+  assert.equal(definition.match({ type: 'compaction/summary', seq: 1, data: {} }), null)
+  const event = {
+    type: 'plugin:dsh-summary-router/compacted',
+    seq: 42,
+    data: { provider: 'codex-plus', model: 'gpt-6-luna', manual: false, routed: true },
+  }
+  assert.deepEqual(definition.match(event), { id: '42', role: 'start' })
+  const node = definition.buildViewNode({
+    key: 'k', id: '42', state: {}, matches: [{ event }], start: { event, location: { kind: 'unresolved' } },
+  })
+  assert.equal(node.kind, 'compaction-route')
+  assert.equal(node.target, 'chat')
+  assert.equal(node.anchorSeq, 42)
+  assert.deepEqual(node.data, { provider: 'codex-plus', model: 'gpt-6-luna', manual: false, routed: true })
+})
+
+test('the compaction-route row names the model and the trigger', async () => {
+  const { registrations } = await mountClient({})
+  const row = registrations.find(entry => entry.options.key === 'compaction-route')
+  assert.ok(row, 'the row renderer is registered')
+  let rendered
+  await act(async () => {
+    rendered = create(React.createElement(row.component, {
+      node: { data: { provider: 'codex-plus', model: 'gpt-6-luna', manual: true, routed: false } },
+    }))
+  })
+  const text = JSON.stringify(rendered.toJSON())
+  assert.ok(text.includes('codex-plus/gpt-6-luna'))
+  assert.ok(text.includes('triggerManual'), 'a manual compaction says so')
+  assert.ok(!text.includes('rerouted'), 'an untouched route carries no reroute tag')
 })

@@ -52,6 +52,8 @@ window.__ModuleLoader__.load({
       "backoffHint": "冷却期内同一会话直接失败，避免每个 step 反复重试；改动配置立即解除。",
       "announce": "在会话里提示改路由",
       "announceHint": "摘要改由别的模型写时，在会话里留一行提示（这一行会进入模型上下文）。",
+      "inline": "在压缩标记下显示摘要模型",
+      "inlineHint": "每次压缩（自动或手动）在会话流里多一行「摘要由 …」；这一行只写日志，不进模型上下文。",
       "purposes": "匹配的辅助调用类别",
       "purposesHint": "逗号分隔；摘要调用固定是 compaction。",
       "commandTitle": "会话内命令",
@@ -59,7 +61,11 @@ window.__ModuleLoader__.load({
       "sidebarTitle": "摘要路由",
       "sidebarHint": "查看和修改压缩摘要使用哪些模型。",
       "saveFailed": "保存失败",
-      "notWritable": "当前配置不可写。"
+      "notWritable": "当前配置不可写。",
+      "summaryBy": "摘要由",
+      "triggerAuto": "自动",
+      "triggerManual": "手动",
+      "rerouted": "经摘要路由改道"
     }
     const en = {
       "intro": "Compaction summary requests are routed to the models you choose. Session, then workspace, then global: the closest scope wins.",
@@ -98,6 +104,8 @@ window.__ModuleLoader__.load({
       "backoffHint": "Within the cool-down the same session fails fast; changing the rules clears it.",
       "announce": "Announce rerouted summaries",
       "announceHint": "Post one notice line when another model writes the summary. The line enters the model context.",
+      "inline": "Show the summary model under each compaction",
+      "inlineHint": "Adds one 'Summary by …' line per compaction; it is log-only and never enters the model request.",
       "purposes": "Auxiliary call purposes",
       "purposesHint": "Comma separated; the summarizer's purpose is compaction.",
       "commandTitle": "Session command",
@@ -105,7 +113,11 @@ window.__ModuleLoader__.load({
       "sidebarTitle": "Summary router",
       "sidebarHint": "See and change the models compaction summaries use.",
       "saveFailed": "Save failed",
-      "notWritable": "This configuration is not writable."
+      "notWritable": "This configuration is not writable.",
+      "summaryBy": "Summary by",
+      "triggerAuto": "auto",
+      "triggerManual": "manual",
+      "rerouted": "routed by the router"
     }
 
     const styles = {
@@ -136,6 +148,10 @@ window.__ModuleLoader__.load({
       },
       pathRow: { display: 'flex', gap: '8px', alignItems: 'center' },
       switchRow: { display: 'flex', gap: '8px', alignItems: 'center' },
+      note: {
+        padding: '2px 0 2px 30px', fontSize: '12px', lineHeight: 1.5,
+        color: 'var(--dsw-alias-label-secondary)',
+      },
       notice: { color: 'var(--dsw-alias-state-error-primary)', fontSize: '12px' },
       saved: { color: 'var(--dsw-alias-label-secondary)', fontSize: '12px' },
     }
@@ -468,6 +484,11 @@ window.__ModuleLoader__.load({
             checked: value.announceReroute === true, disabled,
             onChange: checked => set(['announceReroute'], checked),
           }),
+          h(Toggle, {
+            label: t('inline'), hint: t('inlineHint'),
+            checked: value.inlineModel !== false, disabled,
+            onChange: checked => set(['inlineModel'], checked),
+          }),
         ),
         compact ? null : h('div', { style: styles.section },
           h('div', { style: styles.title }, t('commandTitle')),
@@ -511,6 +532,70 @@ window.__ModuleLoader__.load({
               t, ctx: panelCtx ?? ctx, compact: true,
             }),
           }), `${NS}: sidebar tab`)
+        })
+
+        // --- Compaction summary attribution -------------------------------------
+        // The host records which model wrote each compaction in a log-only plugin
+        // record (never part of the model request). One conversation Definition
+        // claims exactly that record type — the built-in `compaction` Definition
+        // owns `compaction/*`, so claiming those would replace its marker row — and
+        // one keyed node renderer draws a single line beside that marker.
+        const COMPACTED_RECORD = 'plugin:dsh-summary-router/compacted'
+
+        ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({
+          name: 'conversation.chat.node',
+          key: 'compaction-route',
+          locale: NS,
+        }, ({ node }) => {
+          const data = node?.data ?? {}
+          if (typeof data.provider !== 'string' || typeof data.model !== 'string') return null
+          const mode = data.manual === true ? t('triggerManual') : t('triggerAuto')
+          const routed = data.routed === true ? ` · ${t('rerouted')}` : ''
+          return h('div', { style: styles.note },
+            `${t('summaryBy')} ${data.provider}/${data.model} · ${mode}${routed}`)
+        }))
+
+        ctx.inject(['uiConversation'], conversation => {
+          const events = conversation.uiConversation?.events
+          if (events === undefined || typeof events.register !== 'function') return
+          try {
+            conversation.effect(() => events.register({
+              kind: 'compaction-route',
+              target: 'chat',
+              match: event => (event?.type === COMPACTED_RECORD
+                ? { id: String(event.seq), role: 'start' }
+                : null),
+              start: () => ({}),
+              update: context => context.state,
+              buildViewNode: context => {
+                const event = context.start?.event ?? context.matches?.[0]?.event
+                const data = event?.data
+                if (event === undefined || typeof data?.provider !== 'string'
+                  || typeof data?.model !== 'string') return null
+                const location = context.start?.location
+                  ?? context.matches?.[0]?.location
+                  ?? { kind: 'unresolved' }
+                return {
+                  key: context.key,
+                  kind: 'compaction-route',
+                  id: context.id,
+                  target: 'chat',
+                  anchorSeq: event.seq,
+                  location,
+                  visibility: 'visible',
+                  data: {
+                    provider: data.provider,
+                    model: data.model,
+                    manual: data.manual === true,
+                    routed: data.routed === true,
+                  },
+                }
+              },
+            }), `${NS}: compaction route rows`)
+          } catch (error) {
+            // A harness that does not expose this seat keeps the rest working.
+            ctx.logger?.warn?.(`${NS}: compaction route rows unavailable (${error?.message ?? error})`)
+          }
         })
       },
     }

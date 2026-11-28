@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { apply, setAnnounceFactory } from '../index.js'
+import { apply, setAnnounceFactory, setRecordWriter } from '../index.js'
 
 /** Build a stub host exposing exactly the seams `apply` registers on. */
 function harness(config, services = {}) {
@@ -484,4 +484,62 @@ test('the session command pins a route and clears it again', async () => {
   const status = await command.handler({ agent: { session }, rawInput: '' })
   assert.equal(status.kind, 'success')
   assert.match(status.text, /pressure/)
+})
+
+test('a finished compaction records the model that wrote its summary', async () => {
+  const records = []
+  setRecordWriter((session, type, data) => records.push({ type, data }))
+  const fx = harness(
+    { pressureRoutes: [{ provider: 'cheap', model: 'small' }] },
+    { stream: () => [delta('sum'), finish('stop')] },
+  )
+  const session = sessionOf()
+  fx.sessions.set('s1', session)
+  await summarize(fx, { provider: 'orig', model: 'main' })
+  // The engine writes the summary facts, then closes the transaction.
+  fx.emit('session/event', session, { type: 'compaction/start', data: { compactionId: 'c1' } })
+  fx.emit('session/event', session, {
+    type: 'compaction/summary',
+    data: { compactionId: 'c1', provider: 'cheap', model: 'small' },
+  })
+  fx.emit('session/event', session, { type: 'compaction/end', data: { compactionId: 'c1' } })
+  await new Promise(resolve => setImmediate(resolve))
+  setRecordWriter(undefined)
+  assert.equal(records.length, 1)
+  assert.equal(records[0].type, 'plugin:dsh-summary-router/compacted')
+  assert.deepEqual(records[0].data.provider, 'cheap')
+  assert.deepEqual(records[0].data.model, 'small')
+  assert.equal(records[0].data.manual, false)
+  assert.equal(records[0].data.routed, true, 'this summary was rerouted by the chain')
+})
+
+test('inline attribution can be turned off, and a manual transaction says so', async () => {
+  const records = []
+  setRecordWriter((session, type, data) => records.push({ type, data }))
+  const fx = harness({ inlineModel: false, pressureRoutes: [] })
+  const session = sessionOf()
+  fx.sessions.set('s1', session)
+  fx.emit('session/event', session, { type: 'compaction/start', data: { compactionId: 'c2', sourceCommandId: 'cmd-1' } })
+  fx.emit('session/event', session, {
+    type: 'compaction/summary',
+    data: { compactionId: 'c2', provider: 'sane', model: 'big' },
+  })
+  fx.emit('session/event', session, { type: 'compaction/end', data: { compactionId: 'c2', sourceCommandId: 'cmd-1' } })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(records.length, 0, 'inlineModel=false writes nothing')
+
+  const on = harness({ pressureRoutes: [] })
+  const second = sessionOf()
+  on.sessions.set('s1', second)
+  on.emit('session/event', second, { type: 'compaction/start', data: { compactionId: 'c3', sourceCommandId: 'cmd-1' } })
+  on.emit('session/event', second, {
+    type: 'compaction/summary',
+    data: { compactionId: 'c3', provider: 'sane', model: 'big' },
+  })
+  on.emit('session/event', second, { type: 'compaction/end', data: { compactionId: 'c3', sourceCommandId: 'cmd-1' } })
+  await new Promise(resolve => setImmediate(resolve))
+  setRecordWriter(undefined)
+  assert.equal(records.length, 1)
+  assert.equal(records[0].data.manual, true)
+  assert.equal(records[0].data.routed, undefined)
 })
