@@ -29,6 +29,8 @@ window.__ModuleLoader__.load({
       "sessionFirstHint": "关掉后换模型时直接使用兜底路线，不再碰原模型。",
       "addRoute": "添加路线",
       "removeRoute": "移除",
+      "chainPressure": "省钱链",
+      "chainSwitch": "兜底链",
       "provider": "服务商",
       "model": "模型",
       "effort": "推理等级",
@@ -37,6 +39,7 @@ window.__ModuleLoader__.load({
       "workspaceHint": "路径按前缀匹配；最具体的工作区胜出。留空路线表示继承全局链。",
       "workspaceAdd": "添加工作区",
       "workspacePath": "工作区路径",
+      "workspacePathMissing": "这个工作区还没有路径，暂时不会匹配任何会话。",
       "workspaceEnabled": "启用",
       "workspaceEmpty": "还没有工作区覆盖。",
       "workspaceInherit": "继承全局链",
@@ -60,6 +63,17 @@ window.__ModuleLoader__.load({
       "commandHint": "/compact-model 查看当前路线；/compact-model provider/model [等级] 只在当前会话固定一条路线；/compact-model off 清除。",
       "sidebarTitle": "摘要路由",
       "sidebarHint": "查看和修改压缩摘要使用哪些模型。",
+      "modelsLoading": "正在读取模型目录…",
+      "modelsUnavailable": "实时模型目录不可用，可直接输入服务商和模型。",
+      "modelsFailed": "模型目录读取失败",
+      "modelsFailedFor": "读取失败：{providers}",
+      "modelsEmpty": "模型目录里没有可用模型，可直接输入。",
+      "modelsCount": "{count} 个模型可用",
+      "modelsReload": "重新读取",
+      "modelNotInCatalog": "不在目录中",
+      "effortDefault": "使用模型默认等级",
+      "saving": "正在保存…",
+      "configLoading": "正在读取配置…",
       "saveFailed": "保存失败",
       "notWritable": "当前配置不可写。",
       "summaryBy": "摘要由",
@@ -81,6 +95,8 @@ window.__ModuleLoader__.load({
       "sessionFirstHint": "Off routes a switch straight to the fallback chain.",
       "addRoute": "Add route",
       "removeRoute": "Remove",
+      "chainPressure": "Cheap chain",
+      "chainSwitch": "Fallback chain",
       "provider": "Provider",
       "model": "Model",
       "effort": "Reasoning effort",
@@ -89,6 +105,7 @@ window.__ModuleLoader__.load({
       "workspaceHint": "Paths match by prefix; the most specific workspace wins. An empty route list inherits the global chain.",
       "workspaceAdd": "Add workspace",
       "workspacePath": "Workspace path",
+      "workspacePathMissing": "This workspace has no path yet, so it matches no session.",
       "workspaceEnabled": "Enabled",
       "workspaceEmpty": "No workspace override yet.",
       "workspaceInherit": "Inherit the global chain",
@@ -112,6 +129,17 @@ window.__ModuleLoader__.load({
       "commandHint": "/compact-model shows the routes; /compact-model provider/model [effort] pins one route for this session; /compact-model off clears it.",
       "sidebarTitle": "Summary router",
       "sidebarHint": "See and change the models compaction summaries use.",
+      "modelsLoading": "Reading the model catalog…",
+      "modelsUnavailable": "The live model catalog is unavailable; enter the provider and model directly.",
+      "modelsFailed": "Could not read the model catalog",
+      "modelsFailedFor": "Lookup failed: {providers}",
+      "modelsEmpty": "The catalog lists no usable model; enter it directly.",
+      "modelsCount": "{count} models available",
+      "modelsReload": "Reload",
+      "modelNotInCatalog": "not in catalog",
+      "effortDefault": "Model default effort",
+      "saving": "Saving…",
+      "configLoading": "Reading configuration…",
       "saveFailed": "Save failed",
       "notWritable": "This configuration is not writable.",
       "summaryBy": "Summary by",
@@ -123,7 +151,7 @@ window.__ModuleLoader__.load({
     const styles = {
       panel: { display: 'flex', flexDirection: 'column', gap: '18px', padding: '4px 0' },
       section: { display: 'flex', flexDirection: 'column', gap: '10px' },
-      title: { fontWeight: 600, fontSize: '13px' },
+      title: { fontWeight: 600, fontSize: '13px', margin: 0 },
       hint: { color: 'var(--dsw-alias-label-secondary)', fontSize: '12px', lineHeight: 1.5 },
       row: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 2fr)', gap: '10px', alignItems: 'center' },
       route: { display: 'grid', gridTemplateColumns: 'minmax(0,1fr) minmax(0,1fr) 120px 32px', gap: '8px', alignItems: 'center' },
@@ -154,6 +182,21 @@ window.__ModuleLoader__.load({
       },
       notice: { color: 'var(--dsw-alias-state-error-primary)', fontSize: '12px' },
       saved: { color: 'var(--dsw-alias-label-secondary)', fontSize: '12px' },
+    }
+    styles.select = { ...styles.field, cursor: 'pointer' }
+    styles.routeHead = {
+      ...styles.route,
+      color: 'var(--dsw-alias-label-secondary)',
+      fontSize: '11px',
+      lineHeight: 1.2,
+    }
+    styles.statusRow = { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' }
+    styles.status = { color: 'var(--dsw-alias-label-secondary)', fontSize: '12px' }
+    styles.pageTitle = { margin: 0, fontSize: '15px', fontWeight: 600 }
+    // Keep a failure visible while a long workspace list scrolls.
+    styles.alert = {
+      position: 'sticky', top: 0, zIndex: 2, padding: '6px 0',
+      background: 'var(--dsw-alias-bg-base)',
     }
 
     function getOptional(ctx, key) {
@@ -191,6 +234,155 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /** The live model catalog, read through the Host Remote the page already holds. */
+    const EMPTY_CATALOG = { status: 'loading', groups: [], failures: [] }
+
+    function remoteOf(ctx) {
+      for (const key of ['remote.session', 'remote']) {
+        const candidate = getOptional(ctx, key)
+        const session = candidate?.session ?? candidate
+        if (typeof session?.modelCatalog === 'function') return session
+      }
+      return undefined
+    }
+
+    async function loadCatalog(ctx) {
+      const remote = remoteOf(ctx)
+      if (typeof remote?.modelCatalog !== 'function') {
+        return { unavailable: true, groups: [], failures: [] }
+      }
+      try {
+        const result = await remote.modelCatalog()
+        if (result?.ok !== true) {
+          return { failed: true, reason: result?.error?.message, groups: [], failures: [] }
+        }
+        const { groups = [], failures = [], default: defaultSelection } = result.value ?? {}
+        return { groups, failures, defaultSelection }
+      } catch (error) {
+        return { failed: true, reason: String(error?.message ?? error), groups: [], failures: [] }
+      }
+    }
+
+    /** Load once per mount; the explicit reload button covers a provider added later. */
+    function useCatalog(ctx) {
+      const [catalog, setCatalog] = React.useState(EMPTY_CATALOG)
+      const version = React.useRef(0)
+      const reload = React.useCallback(async () => {
+        const current = ++version.current
+        setCatalog(value => ({ ...value, status: 'loading' }))
+        const result = await loadCatalog(ctx)
+        if (current === version.current) setCatalog({ status: 'ready', ...result })
+      }, [ctx])
+      React.useEffect(() => {
+        void reload()
+        return () => { version.current += 1 }
+      }, [reload])
+      return [catalog, reload]
+    }
+
+    function providerOf(catalog, provider) {
+      if (catalog.status !== 'ready') return undefined
+      return (catalog.groups ?? []).find(group => group.id === provider)
+    }
+
+    function countModels(catalog) {
+      return (catalog.groups ?? []).reduce(
+        (total, group) => total + (Array.isArray(group.models) ? group.models.length : 0), 0,
+      )
+    }
+
+    /** The next route to offer: the deployment default when listed, else the first model. */
+    function defaultRouteOf(catalog) {
+      const preferred = catalog.defaultSelection
+      if (preferred !== undefined) {
+        const group = (catalog.groups ?? []).find(candidate => candidate.id === preferred.provider)
+        if (group?.models?.some(model => model.id === preferred.model) === true) {
+          return { provider: preferred.provider, model: preferred.model }
+        }
+      }
+      for (const group of catalog.groups ?? []) {
+        const model = group.models?.[0]
+        if (model !== undefined) return { provider: group.id, model: model.id }
+      }
+      return undefined
+    }
+
+    /** A dropdown over the catalog, styled with the same tokens as the text fields. */
+    function Picker({ label, title, value, disabled, onChange, children }) {
+      return h('select', {
+        style: styles.select,
+        value,
+        disabled,
+        title,
+        'aria-label': label,
+        onChange: event => onChange(event.target.value),
+      }, children)
+    }
+
+    function ProviderPicker({ t, ariaLabel, value, catalog, disabled, onChange }) {
+      const groups = Array.isArray(catalog.groups) ? catalog.groups : []
+      const known = value === '' || groups.some(group => group.id === value)
+      return h(Picker, {
+        label: ariaLabel ?? t('provider'), title: t('provider'), value, disabled, onChange,
+      },
+        h('option', { value: '', disabled: true }, t('provider')),
+        known ? null : h('option', { value }, `${value} (${t('modelNotInCatalog')})`),
+        ...groups.map(group => h('option', {
+          key: group.id, value: group.id, title: group.id,
+        }, group.name === undefined || group.name === '' || group.name === group.id
+          ? group.id
+          : group.name)),
+      )
+    }
+
+    function ModelPicker({ t, ariaLabel, value, models, disabled, onChange }) {
+      const known = models.some(model => model.id === value)
+      return h(Picker, {
+        label: ariaLabel ?? t('model'), title: t('model'), value, disabled, onChange,
+      },
+        h('option', { value: '', disabled: true }, t('model')),
+        value !== '' && !known ? h('option', { value }, `${value} (${t('modelNotInCatalog')})`) : null,
+        ...models.map(model => h('option', {
+          key: model.id, value: model.id, title: model.id,
+        }, model.name === undefined || model.name === '' ? model.id : model.name)),
+      )
+    }
+
+    function EffortPicker({ t, ariaLabel, value, efforts, disabled, onChange }) {
+      const known = value === '' || efforts.some(effort => effort.id === value)
+      return h(Picker, {
+        label: ariaLabel ?? t('effort'), title: t('effort'), value, disabled, onChange,
+      },
+        h('option', { value: '' }, t('effortDefault')),
+        value !== '' && !known ? h('option', { value }, `${value} (${t('modelNotInCatalog')})`) : null,
+        ...efforts.map(effort => h('option', {
+          key: effort.id, value: effort.id, title: effort.description,
+        }, effort.name === undefined || effort.name === '' ? effort.id : effort.name)),
+      )
+    }
+
+    function CatalogStatus({ t, catalog, onReload }) {
+      const count = countModels(catalog)
+      let text
+      let alert = false
+      if (catalog.status === 'loading') text = t('modelsLoading')
+      else if (catalog.failed === true) {
+        text = `${t('modelsFailed')}${catalog.reason === undefined ? '' : `: ${catalog.reason}`}`
+        alert = true
+      } else if (catalog.unavailable === true) text = t('modelsUnavailable')
+      else if (count === 0) text = t('modelsEmpty')
+      else text = t('modelsCount').replace('{count}', String(count))
+      const failures = (catalog.failures ?? []).map(failure => failure.name ?? failure.id).filter(Boolean)
+      return h('div', { style: styles.statusRow },
+        h('span', { style: alert ? styles.notice : styles.status, role: alert ? 'alert' : undefined }, text),
+        failures.length === 0 ? null : h('span', { style: styles.status },
+          t('modelsFailedFor').replace('{providers}', failures.join(', '))),
+        catalog.status === 'loading' ? null : h('button', {
+          style: styles.button, type: 'button', onClick: () => { void onReload() },
+        }, t('modelsReload')),
+      )
+    }
+
     /** A text field that commits on blur, so no keystroke writes the profile. */
     function Field({ value, placeholder, ariaLabel, disabled, onCommit, style }) {
       const [draft, setDraft] = React.useState(String(value ?? ''))
@@ -206,74 +398,233 @@ window.__ModuleLoader__.load({
       })
     }
 
-    function Route({ t, route, index, disabled, onChange, onRemove }) {
-      const set = patch => onChange({ ...route, ...patch })
+    /**
+     * Stable identity for a configured row.
+     *
+     * A queued edit must follow its row when an earlier queued removal shifts
+     * the array. Object identity covers our own arrays; a Host response can
+     * replace every object, so the id tag is carried across an edit and a
+     * content match re-tags a row the Host re-decoded while it waited.
+     */
+    let nextRowId = 0
+    const rowIds = new WeakMap()
+
+    function rowIdOf(row) {
+      if (row === null || typeof row !== 'object') return undefined
+      let id = rowIds.get(row)
+      if (id === undefined) {
+        id = ++nextRowId
+        rowIds.set(row, id)
+      }
+      return id
+    }
+
+    function findRow(list, captured, id) {
+      if (id !== undefined) {
+        const byId = list.findIndex(item => rowIds.get(item) === id)
+        if (byId !== -1) return byId
+      }
+      const exact = list.indexOf(captured)
+      if (exact !== -1) {
+        if (id !== undefined) rowIds.set(list[exact], id)
+        return exact
+      }
+      let key
+      try { key = JSON.stringify(captured) } catch { return -1 }
+      for (let at = 0; at < list.length; at += 1) {
+        let candidate
+        try { candidate = JSON.stringify(list[at]) } catch { continue }
+        if (candidate !== key) continue
+        if (id !== undefined) rowIds.set(list[at], id)
+        return at
+      }
+      return -1
+    }
+
+    function withoutEffort(route) {
+      const { reasoningEffort: _effort, ...rest } = route
+      return rest
+    }
+
+    function Route({ t, route, index, disabled, catalog, scope, onChange, onRemove }) {
+      const provider = route.provider ?? ''
+      const model = route.model ?? ''
+      const group = providerOf(catalog, provider)
+      const modelInfo = group?.models?.find(entry => entry.id === model)
+      const models = Array.isArray(group?.models) ? group.models : []
+      const pickProvider = catalog.status === 'ready' && (catalog.groups?.length ?? 0) > 0
+      const pickModel = pickProvider && models.length > 0
+      const pickEffort = pickModel && modelInfo !== undefined
+      const efforts = Array.isArray(modelInfo?.reasoning?.efforts) ? modelInfo.reasoning.efforts : []
+
+      // A provider change invalidates the model and its effort, so the first
+      // catalog model of the new provider is selected in the same write.
+      const setProvider = next => {
+        const nextGroup = providerOf(catalog, next)
+        const first = nextGroup?.models?.[0]?.id ?? ''
+        onChange(current => ({ ...withoutEffort(current), provider: next, model: first }))
+      }
+      const setModel = next => onChange(current => ({ ...withoutEffort(current), model: next }))
+      const setEffort = next => onChange(current => (next === ''
+        ? withoutEffort(current)
+        : { ...current, reasoningEffort: next }))
+
       return h('div', { style: styles.route },
-        h(Field, {
-          value: route.provider ?? '',
-          placeholder: t('provider'),
-          ariaLabel: `${t('provider')} ${index + 1}`,
-          disabled,
-          onCommit: provider => set({ provider }),
-        }),
-        h(Field, {
-          value: route.model ?? '',
-          placeholder: t('model'),
-          ariaLabel: `${t('model')} ${index + 1}`,
-          disabled,
-          onCommit: model => set({ model }),
-        }),
-        h(Field, {
-          value: route.reasoningEffort ?? '',
-          placeholder: t('effortPlaceholder'),
-          ariaLabel: `${t('effort')} ${index + 1}`,
-          disabled,
-          onCommit: reasoningEffort => set({ reasoningEffort }),
-        }),
+        pickProvider
+          ? h(ProviderPicker, {
+            t, value: provider, catalog, disabled, onChange: setProvider,
+            ariaLabel: `${t('provider')} ${scope} ${index + 1}`,
+          })
+          : h(Field, {
+            value: provider,
+            placeholder: t('provider'),
+            ariaLabel: `${t('provider')} ${scope} ${index + 1}`,
+            disabled,
+            onCommit: next => onChange(current => ({ ...current, provider: next })),
+          }),
+        pickModel
+          ? h(ModelPicker, {
+            t, value: model, models, disabled, onChange: setModel,
+            ariaLabel: `${t('model')} ${scope} ${index + 1}`,
+          })
+          : h(Field, {
+            value: model,
+            placeholder: t('model'),
+            ariaLabel: `${t('model')} ${scope} ${index + 1}`,
+            disabled,
+            onCommit: next => onChange(current => ({ ...current, model: next })),
+          }),
+        pickEffort
+          ? h(EffortPicker, {
+            t, value: route.reasoningEffort ?? '', efforts, disabled, onChange: setEffort,
+            ariaLabel: `${t('effort')} ${scope} ${index + 1}`,
+          })
+          : h(Field, {
+            value: route.reasoningEffort ?? '',
+            placeholder: t('effortPlaceholder'),
+            ariaLabel: `${t('effort')} ${scope} ${index + 1}`,
+            disabled,
+            onCommit: setEffort,
+          }),
         h('button', {
           style: styles.iconButton,
           type: 'button',
           disabled,
           title: t('removeRoute'),
-          'aria-label': `${t('removeRoute')} ${index + 1}`,
+          'aria-label': `${t('removeRoute')} ${scope} ${index + 1}`,
           onClick: onRemove,
         }, '✕'),
       )
     }
 
-    function RouteList({ t, routes, disabled, onChange }) {
+    function RouteList({ t, routes, disabled, catalog, defaultRoute, scope, onChange }) {
       const list = Array.isArray(routes) ? routes : []
       return h('div', { style: styles.list },
-        list.length === 0 ? null : list.map((route, index) => h(Route, {
-          key: index,
-          t,
-          route,
-          index,
-          disabled,
-          onChange: next => onChange(list.map((item, at) => (at === index ? next : item))),
-          onRemove: () => onChange(list.filter((_, at) => at !== index)),
-        })),
+        list.length === 0 ? null : h('div', { style: styles.routeHead, 'aria-hidden': true },
+          h('span', null, t('provider')),
+          h('span', null, t('model')),
+          h('span', null, t('effort')),
+          h('span', null, ''),
+        ),
+        list.map((route, index) => {
+          const rowId = rowIdOf(route)
+          return h(Route, {
+            key: index,
+            t,
+            route,
+            index,
+            disabled,
+            catalog,
+            scope,
+            // A queued removal of an earlier row shifts every later index
+            // before this edit is sent, so resolve the row by its stable id.
+            onChange: update => onChange(current => {
+              const rows = Array.isArray(current) ? current : []
+              const at = findRow(rows, route, rowId)
+              if (at === -1) return rows
+              const updated = update(rows[at])
+              if (updated !== null && typeof updated === 'object') rowIds.set(updated, rowId)
+              return rows.map((item, position) => (position === at ? updated : item))
+            }),
+            onRemove: () => onChange(current => {
+              const rows = Array.isArray(current) ? current : []
+              const at = findRow(rows, route, rowId)
+              return at === -1 ? rows : rows.filter((_, position) => position !== at)
+            }),
+          })
+        }),
         h('div', null, h('button', {
           style: styles.button,
           type: 'button',
           disabled,
-          onClick: () => onChange([...list, { provider: '', model: '' }]),
+          onClick: () => onChange(current => [
+            ...(Array.isArray(current) ? current : []),
+            { ...(defaultRoute ?? { provider: '', model: '' }) },
+          ]),
         }, t('addRoute'))),
       )
     }
 
-    function Toggle({ label, hint, checked, onChange, disabled }) {
+    /**
+     * The host Switch, reproduced from its own geometry and theme tokens.
+     *
+     * A client plugin may not import another Harness package, so the control is
+     * drawn locally: 36×20 pill, 16px thumb translated 16px when on, the same
+     * backgrounds, and the host's focus ring. Keep it in step with the host.
+     */
+    function Switch({ checked, disabled, label, onChange }) {
+      const [focusVisible, setFocusVisible] = React.useState(false)
+      return h('button', {
+        type: 'button',
+        role: 'switch',
+        'aria-checked': checked ? 'true' : 'false',
+        'aria-label': label,
+        disabled,
+        onClick: () => onChange(!checked),
+        onFocus: event => {
+          try { setFocusVisible(event.currentTarget.matches(':focus-visible')) } catch { setFocusVisible(true) }
+        },
+        onBlur: () => setFocusVisible(false),
+        style: {
+          boxSizing: 'border-box',
+          position: 'relative',
+          flex: '0 0 auto',
+          width: '36px',
+          height: '20px',
+          padding: '2px',
+          border: 0,
+          borderRadius: '999px',
+          background: checked ? 'var(--dsw-alias-brand-primary)' : 'var(--dsw-alias-border-l3)',
+          cursor: disabled ? 'default' : 'pointer',
+          opacity: disabled ? 0.5 : 1,
+          ...(focusVisible
+            ? {
+              outline: 'var(--dsw-focus-ring-width) solid '
+                + 'var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary))',
+              outlineOffset: '2px',
+            }
+            : {}),
+        },
+      }, h('span', {
+        'aria-hidden': true,
+        style: {
+          display: 'block',
+          width: '16px',
+          height: '16px',
+          borderRadius: '50%',
+          background: checked
+            ? 'var(--dsw-alias-label-primary-foreground)'
+            : 'var(--dsw-alias-switch-thumb)',
+          transform: checked ? 'translate(16px)' : 'none',
+          transition: 'transform .12s ease',
+        },
+      }))
+    }
+
+    function Toggle({ label, ariaLabel, hint, checked, onChange, disabled }) {
       return h('div', { style: styles.section },
         h('div', { style: styles.switchRow },
-          h('button', {
-            role: 'switch',
-            type: 'button',
-            'aria-checked': checked,
-            'aria-label': label,
-            disabled,
-            onClick: () => onChange(!checked),
-            style: { ...styles.button, opacity: checked ? 1 : 0.7 },
-          }, checked ? '●' : '○'),
+          h(Switch, { checked, disabled, label: ariaLabel ?? label, onChange }),
           h('span', { style: styles.title }, label),
         ),
         hint === undefined ? null : h('div', { style: styles.hint }, hint),
@@ -294,6 +645,9 @@ window.__ModuleLoader__.load({
             'aria-label': label,
             onChange: event => setDraft(event.target.value),
             onBlur: () => {
+              // A field the user emptied means "no change", not zero: writing
+              // 0 would be refused by fields such as the attempt timeout.
+              if (draft.trim() === '') { setDraft(String(value ?? '')); return }
               const parsed = Math.trunc(Number(draft))
               if (!Number.isSafeInteger(parsed) || parsed < 0) { setDraft(String(value ?? '')); return }
               if (parsed !== value) onCommit(parsed)
@@ -323,7 +677,7 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function WorkspaceEntry({ t, entry, index, disabled, onChange, onRemove }) {
+    function WorkspaceEntry({ t, entry, index, disabled, catalog, defaultRoute, onChange, onRemove }) {
       // `null` on both lists means "inherit the global chains"; an array (even
       // an empty one) means this workspace decides for itself.
       const inherit = entry.switchRoutes === null || entry.switchRoutes === undefined
@@ -336,7 +690,7 @@ window.__ModuleLoader__.load({
             ariaLabel: `${t('workspacePath')} ${index + 1}`,
             disabled,
             style: { ...styles.field, flex: 1 },
-            onCommit: path => onChange({ ...entry, path }),
+            onCommit: path => onChange(current => ({ ...current, path })),
           }),
           h('button', {
             style: styles.iconButton,
@@ -347,33 +701,44 @@ window.__ModuleLoader__.load({
             onClick: onRemove,
           }, '✕'),
         ),
+        (entry.path ?? '').trim() === ''
+          ? h('div', { style: styles.hint }, t('workspacePathMissing'))
+          : null,
         h(Toggle, {
           label: t('workspaceEnabled'),
+          ariaLabel: `${t('workspaceEnabled')} ${index + 1}`,
           checked: enabled,
           disabled,
-          onChange: value => onChange({ ...entry, enabled: value }),
+          onChange: value => onChange(current => ({ ...current, enabled: value })),
         }),
         h(Toggle, {
           label: t('workspaceInherit'),
+          ariaLabel: `${t('workspaceInherit')} ${index + 1}`,
           hint: inherit ? t('workspaceInheritHint') : t('workspaceOwnHint'),
           checked: inherit,
           disabled,
-          onChange: value => onChange({
-            ...entry,
-            switchRoutes: value ? null : (Array.isArray(entry.switchRoutes) ? entry.switchRoutes : []),
-            pressureRoutes: value ? null : (Array.isArray(entry.pressureRoutes) ? entry.pressureRoutes : []),
-          }),
+          onChange: value => onChange(current => ({
+            ...current,
+            switchRoutes: value ? null : (Array.isArray(current.switchRoutes) ? current.switchRoutes : []),
+            pressureRoutes: value ? null : (Array.isArray(current.pressureRoutes) ? current.pressureRoutes : []),
+          })),
         }),
         inherit ? null : h('div', { style: styles.list },
           h('span', { style: styles.title }, t('pressureTitle')),
           h(RouteList, {
-            t, disabled, routes: entry.pressureRoutes,
-            onChange: next => onChange({ ...entry, pressureRoutes: next }),
+            t, disabled, catalog, defaultRoute, routes: entry.pressureRoutes, scope: t('chainPressure'),
+            onChange: update => onChange(current => ({
+              ...current,
+              pressureRoutes: update(Array.isArray(current.pressureRoutes) ? current.pressureRoutes : []),
+            })),
           }),
           h('span', { style: styles.title }, t('switchTitle')),
           h(RouteList, {
-            t, disabled, routes: entry.switchRoutes,
-            onChange: next => onChange({ ...entry, switchRoutes: next }),
+            t, disabled, catalog, defaultRoute, routes: entry.switchRoutes, scope: t('chainSwitch'),
+            onChange: update => onChange(current => ({
+              ...current,
+              switchRoutes: update(Array.isArray(current.switchRoutes) ? current.switchRoutes : []),
+            })),
           }),
         ),
       )
@@ -381,52 +746,150 @@ window.__ModuleLoader__.load({
 
     function Panel({ t, ctx, compact, form }) {
       const config = useConfig(ctx, form)
+      const [catalog, reloadCatalog] = useCatalog(ctx)
       const [notice, setNotice] = React.useState('')
+      const [queued, setQueued] = React.useState(0)
+      const queue = React.useRef([])
+      const draining = React.useRef(false)
+      const alive = React.useRef(true)
       const value = config.value ?? {}
       const writable = config.writable
-      const set = async (path, next) => {
-        if (!writable) { setNotice(t('notWritable')); return false }
-        try {
-          const ops = [{ op: 'set', path, value: next }]
-          // The bundle page owns its own revision fence; a bare config form
-          // needs the revision this render read.
-          const accepted = form === undefined
-            ? await config.target.mutate(ops, config.snapshot.revision)
-            : await config.target.mutate(ops)
-          setNotice(accepted ? '' : t('saveFailed'))
-          return accepted
-        } catch (error) {
-          setNotice(`${t('saveFailed')}: ${error?.message ?? error}`)
-          return false
+      const defaultRoute = React.useMemo(() => defaultRouteOf(catalog), [catalog])
+
+      React.useEffect(() => () => { alive.current = false }, [])
+
+      const labelOfPath = field => {
+        switch (field) {
+          case 'enabled': return t('enabled')
+          case 'pressureRoutes': return t('pressureTitle')
+          case 'switchRoutes': return t('switchTitle')
+          case 'switchSessionFirst': return t('sessionFirst')
+          case 'workspaces': return t('workspaceTitle')
+          case 'safetyMarginTokens': return t('safetyMargin')
+          case 'attemptTimeoutMs': return t('timeout')
+          case 'failureBackoffMs': return t('backoff')
+          case 'purposes': return t('purposes')
+          case 'announceReroute': return t('announce')
+          case 'inlineModel': return t('inline')
+          default: return String(field)
         }
       }
+
+      /** The freshest section value: the shared form after a settled write, else this render. */
+      const valuesNow = () => {
+        if (form !== undefined) return form.state?.value ?? value
+        try {
+          const snapshot = config.target?.getSnapshot?.()
+          if (snapshot?.value !== undefined) return snapshot.value
+        } catch { /* fall back to this render's accepted value */ }
+        return value
+      }
+
+      const drain = async () => {
+        if (draining.current) return
+        draining.current = true
+        // Only fields this queue has already written; a live read supplies the
+        // rest, so an external edit to another field is never overwritten.
+        let shadow
+        let failed = false
+        try {
+          while (queue.current.length > 0) {
+            const op = queue.current.shift()
+            if (alive.current) setQueued(queue.current.length)
+            const live = valuesNow()
+            const base = shadow === undefined ? live : { ...live, ...shadow }
+            const target = form ?? config.target
+            let nextValue
+            let accepted = false
+            try {
+              nextValue = typeof op.next === 'function' ? op.next(base[op.path[0]]) : op.next
+              accepted = await target.mutate([{ op: 'set', path: op.path, value: nextValue }])
+            } catch (error) {
+              if (alive.current) {
+                setNotice(`${t('saveFailed')} · ${labelOfPath(op.path[0])}: ${error?.message ?? error}`)
+              }
+              failed = true
+              shadow = undefined
+              op.resolve(false)
+              continue
+            }
+            if (!accepted) {
+              if (alive.current) setNotice(`${t('saveFailed')} · ${labelOfPath(op.path[0])}`)
+              failed = true
+              shadow = undefined
+            } else {
+              shadow = { ...(shadow ?? {}), [op.path[0]]: nextValue }
+            }
+            op.resolve(accepted)
+          }
+        } finally {
+          draining.current = false
+          if (alive.current) {
+            setQueued(0)
+            if (!failed) setNotice('')
+          }
+        }
+      }
+
+      /**
+       * Queue one write. `next` is either a value or an updater over the field's
+       * current value; the updater runs when the write reaches the wire, so a
+       * blur followed by a click on another control cannot overwrite the first
+       * edit with data read before it landed. Edits are never disabled while a
+       * write is in flight; only the form's own queue orders them.
+       */
+      const set = (path, next) => {
+        if (!writable) { setNotice(t('notWritable')); return Promise.resolve(false) }
+        return new Promise(resolve => {
+          queue.current.push({ path, next, resolve })
+          setQueued(queue.current.length)
+          void drain()
+        })
+      }
+
       const disabled = !writable
       const workspaces = Array.isArray(value.workspaces) ? value.workspaces : []
       const pressureRoutes = Array.isArray(value.pressureRoutes) ? value.pressureRoutes : []
       const switchRoutes = Array.isArray(value.switchRoutes) ? value.switchRoutes : []
-      const setWorkspace = (index, next) => set(['workspaces'],
-        workspaces.map((entry, at) => (at === index ? next : entry)))
+      const setWorkspace = (target, rowId, update) => set(['workspaces'], list => {
+        const current = Array.isArray(list) ? list : []
+        const at = findRow(current, target, rowId)
+        if (at === -1) return current
+        const updated = update(current[at])
+        if (updated !== null && typeof updated === 'object') rowIds.set(updated, rowId)
+        return current.map((entry, position) => (position === at ? updated : entry))
+      })
 
-      return h('div', { style: styles.panel },
-        notice.length === 0 ? null : h('div', { style: styles.notice, role: 'alert' }, notice),
+      if (config.snapshot.status === 'loading') {
+        return h('div', { style: styles.panel },
+          h('div', { style: styles.hint }, t('configLoading')))
+      }
+
+      return h('div', { style: styles.panel, 'aria-busy': queued > 0 },
+        compact ? null : h('h2', { style: styles.pageTitle }, t('sidebarTitle')),
+        !writable && notice.length === 0
+          ? h('div', { style: styles.notice, role: 'alert' }, t('notWritable'))
+          : null,
+        notice.length === 0 ? null : h('div', { style: styles.alert }, h('span', { style: styles.notice, role: 'alert' }, notice)),
+        queued > 0 ? h('span', { style: styles.saved, role: 'status' }, t('saving')) : null,
         h('div', { style: styles.hint }, t('intro')),
+        h(CatalogStatus, { t, catalog, onReload: reloadCatalog }),
         h(Toggle, {
           label: t('enabled'), hint: t('enabledHint'),
           checked: value.enabled !== false, disabled,
           onChange: checked => set(['enabled'], checked),
         }),
         h('div', { style: styles.section },
-          h('div', { style: styles.title }, t('pressureTitle')),
+          h('h3', { style: styles.title }, t('pressureTitle')),
           h('div', { style: styles.hint }, t('pressureHint')),
           pressureRoutes.length === 0 ? h('div', { style: styles.hint }, t('pressureEmpty')) : null,
           h(RouteList, {
-            t, disabled,
-            routes: pressureRoutes,
+            t, disabled, catalog, defaultRoute, routes: pressureRoutes, scope: t('chainPressure'),
             onChange: next => set(['pressureRoutes'], next),
           }),
         ),
         h('div', { style: styles.section },
-          h('div', { style: styles.title }, t('switchTitle')),
+          h('h3', { style: styles.title }, t('switchTitle')),
           h('div', { style: styles.hint }, t('switchHint')),
           switchRoutes.length === 0 ? h('div', { style: styles.hint }, t('switchEmpty')) : null,
           h(Toggle, {
@@ -435,30 +898,36 @@ window.__ModuleLoader__.load({
             onChange: checked => set(['switchSessionFirst'], checked),
           }),
           h(RouteList, {
-            t, disabled,
-            routes: switchRoutes,
+            t, disabled, catalog, defaultRoute, routes: switchRoutes, scope: t('chainSwitch'),
             onChange: next => set(['switchRoutes'], next),
           }),
         ),
         compact ? null : h('div', { style: styles.section },
-          h('div', { style: styles.title }, t('workspaceTitle')),
+          h('h3', { style: styles.title }, t('workspaceTitle')),
           h('div', { style: styles.hint }, t('workspaceHint')),
           workspaces.length === 0 ? h('div', { style: styles.hint }, t('workspaceEmpty')) : null,
-          workspaces.map((entry, index) => h(WorkspaceEntry, {
-            key: index,
-            t, entry, index, disabled,
-            onChange: next => setWorkspace(index, next),
-            onRemove: () => set(['workspaces'], workspaces.filter((_, at) => at !== index)),
-          })),
+          workspaces.map((entry, index) => {
+            const rowId = rowIdOf(entry)
+            return h(WorkspaceEntry, {
+              key: index,
+              t, entry, index, disabled, catalog, defaultRoute,
+              onChange: update => setWorkspace(entry, rowId, update),
+              onRemove: () => set(['workspaces'], list => {
+                const current = Array.isArray(list) ? list : []
+                const at = findRow(current, entry, rowId)
+                return at === -1 ? current : current.filter((_, position) => position !== at)
+              }),
+            })
+          }),
           h('button', {
             style: styles.button, type: 'button', disabled,
-            onClick: () => set(['workspaces'], [...workspaces, {
+            onClick: () => set(['workspaces'], list => [...(Array.isArray(list) ? list : []), {
               path: '', enabled: true, switchRoutes: null, pressureRoutes: null,
             }]),
           }, t('workspaceAdd')),
         ),
         compact ? null : h('div', { style: styles.section },
-          h('div', { style: styles.title }, t('advancedTitle')),
+          h('h3', { style: styles.title }, t('advancedTitle')),
           h(NumberField, {
             t, disabled, label: t('safetyMargin'), hint: t('safetyMarginHint'),
             value: value.safetyMarginTokens,
@@ -491,7 +960,7 @@ window.__ModuleLoader__.load({
           }),
         ),
         compact ? null : h('div', { style: styles.section },
-          h('div', { style: styles.title }, t('commandTitle')),
+          h('h3', { style: styles.title }, t('commandTitle')),
           h('div', { style: styles.hint }, t('commandHint')),
         ),
       )
@@ -513,7 +982,8 @@ window.__ModuleLoader__.load({
         }, () => h(Panel, { t, ctx })))
 
         // The Plugins page shows the same panel on the bundle's own config tab.
-        // That page owns its form fence, so the panel writes through it.
+        // This host passes no page form there, so writes go through the shared
+        // config form; a host that passes one is still honoured by useConfig.
         ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
           name: 'plugins.bundle.config',
           key: NS,

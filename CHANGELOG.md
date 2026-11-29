@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0
+
+- Fix the plugin icon: `icon.svg` ended with an invalid `</</svg>` tag, so Plugin Manager could not decode it and kept its default artwork. The icon is redrawn on the 36×36 grid in the blue gradient family the shipped icons use, with a solid chosen route and a lighter fallback branch.
+- Redraw every toggle as the Host's own switch: the same 36×20 pill, 16px thumb and 16px travel, unchecked/checked backgrounds, disabled opacity and focus ring, all expressed with the host theme tokens. A client plugin may not import a Harness Client package such as `dsh-client-ui-primitives`, so the control stays local while matching the host exactly.
+- Replace the provider, model and reasoning-effort text fields with dropdowns over the live model catalog (`remote.session.modelCatalog`). Changing the provider selects its first model, the effort list belongs to the chosen model, and a saved route that is no longer listed stays visible as "not in catalog". When the catalog as a whole is unavailable (or the provider is unknown) those fields fall back to text input, so routing stays configurable.
+- Fix the intermittent "save failed" notice when adding or editing routes: a write no longer pins the revision this render read, so the shared form controller can fence it against the latest queued revision. Writes are queued and their array/list updates run against the value current when they reach the wire, with each row re-resolved by a stable identity; a blur followed by a click on another control (or a removal followed by an edit) keeps both edits without disabling the panel. When the catalog is ready, a new route starts from the deployment default (or the first listed model).
+- Add the model catalog states (loading, unavailable, failed, empty, count, reload) to both locale dictionaries.
+
 ## 0.3.1
 
 - Fix a regression from 0.3.0: `/compact-model` and `/compact-model off` still called the record helper with its old three-argument shape, so every pin reported "not persisted" and the route it wrote was unreadable on resume. Both call sites now pass the record type, and a host test asserts the written record.

@@ -22,17 +22,42 @@ globalThis.window = {
 await import('../client.js')
 
 /** Render the registered settings panel and return the renderer. */
-async function mountClient(value = {}, { writable = true } = {}) {
+async function mountClient(value = {}, options = {}) {
+  const {
+    writable = true,
+    catalog,
+    answer = async () => true,
+  } = options
   const writes = []
-  const snapshot = { status: 'ready', writable, revision: 7, value }
+  const listeners = new Set()
+  let snapshot = { status: 'ready', writable, revision: 7, value }
   const store = {
     getSnapshot: () => snapshot,
-    subscribe: () => () => {},
-    mutate: async (ops, revision) => { writes.push({ ops, revision }); return true },
+    subscribe: listener => {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    mutate: async (ops, revision) => {
+      writes.push({ ops, revision })
+      const accepted = await answer(ops, revision)
+      if (!accepted) return false
+      // Mimic the Host: an accepted write replaces the section and bumps the
+      // revision, so the next edit is built from the value it just saved.
+      const next = structuredClone(snapshot)
+      for (const op of ops) {
+        if (op.op === 'set' && op.path.length === 1) next.value[op.path[0]] = op.value
+      }
+      next.revision += 1
+      snapshot = next
+      for (const listener of listeners) listener()
+      return true
+    },
   }
   const registrations = []
   const definitions = []
   const mod = factory(name => {
+    // The bundle is deliberately limited to the platform's React baseline; a
+    // Harness Client package import would fail the client purity check.
     assert.equal(name, 'react')
     return React
   })
@@ -52,9 +77,16 @@ async function mountClient(value = {}, { writable = true } = {}) {
         return () => {}
       },
     },
-    get: key => (key === 'configForms'
-      ? { get: id => (id === `include:${NS}` || id === NS ? store : undefined) }
-      : undefined),
+    get: key => {
+      if (key === 'configForms') {
+        return { get: id => (id === `include:${NS}` || id === NS ? store : undefined) }
+      }
+      if (key === 'remote.session' || key === 'remote') {
+        if (catalog === undefined) return undefined
+        return { modelCatalog: async () => ({ ok: true, value: catalog }) }
+      }
+      return undefined
+    },
     // BetterSidebar is third-party and absent; uiConversation is always there.
     inject(deps, callback) {
       if (!deps.includes('uiConversation')) return
@@ -75,6 +107,9 @@ async function mountClient(value = {}, { writable = true } = {}) {
   let root
   await act(async () => {
     root = create(React.createElement(section.component, { view: 'page' }))
+    // The catalog effect resolves on a microtask after its first render.
+    await Promise.resolve()
+    await Promise.resolve()
   })
   return { root, writes, registrations, definitions }
 }
@@ -96,11 +131,36 @@ test('the panel renders both chains', async () => {
   const text = textOf(root)
   assert.ok(text.includes('cheap'), 'the pressure route is rendered')
   assert.ok(text.includes('big'), 'the fallback route is rendered')
+  assert.equal(root.root.findAllByType('h2').length, 1, 'the panel has a page heading')
+  assert.ok(root.root.findAllByType('h3').length >= 3, 'its chains and advanced block are headings')
   const switches = root.root.findAll(node => node.props && node.props.role === 'switch')
   assert.ok(switches.length >= 2, 'toggles are rendered as switches')
 })
 
-test('the panel adds a route through a mutated array', async () => {
+const CATALOG = {
+  groups: [
+    {
+      id: 'openai',
+      name: 'OpenAI',
+      models: [
+        {
+          id: 'gpt-6',
+          name: 'GPT-6',
+          reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }] },
+        },
+        { id: 'gpt-6-mini', name: 'GPT-6 mini' },
+      ],
+    },
+    {
+      id: 'anthropic',
+      name: 'Anthropic',
+      models: [{ id: 'claude-9', name: 'Claude 9' }],
+    },
+  ],
+  failures: [],
+}
+
+test('the panel adds a route without pinning a stale revision', async () => {
   const { root, writes } = await mountClient({
     enabled: true,
     pressureRoutes: [],
@@ -114,7 +174,232 @@ test('the panel adds a route through a mutated array', async () => {
   const op = writes[0].ops[0]
   assert.deepEqual(op.path, ['pressureRoutes'])
   assert.deepEqual(op.value, [{ provider: '', model: '' }])
-  assert.equal(writes[0].revision, 7, 'the write carries the revision it read')
+  assert.equal(writes[0].revision, undefined, 'the form picks the latest queued revision')
+})
+
+test('a new route starts from the first model the catalog offers', async () => {
+  const { root, writes } = await mountClient({
+    enabled: true,
+    pressureRoutes: [],
+    switchRoutes: [],
+    workspaces: [],
+  }, { catalog: CATALOG })
+  const add = root.root.findAll(node => node.type === 'button' && node.children.join('').includes('addRoute'))
+  await act(async () => { add[0].props.onClick() })
+  assert.equal(writes.length, 1)
+  assert.deepEqual(writes[0].ops[0].value, [{ provider: 'openai', model: 'gpt-6' }])
+})
+
+test('a new route prefers the deployment default model', async () => {
+  const { root, writes } = await mountClient({
+    enabled: true,
+    pressureRoutes: [],
+    switchRoutes: [],
+    workspaces: [],
+  }, { catalog: { ...CATALOG, default: { provider: 'anthropic', model: 'claude-9' } } })
+  const add = root.root.findAll(node => node.type === 'button' && node.children.join('').includes('addRoute'))
+  await act(async () => { add[0].props.onClick() })
+  assert.deepEqual(writes[0].ops[0].value, [{ provider: 'anthropic', model: 'claude-9' }])
+})
+
+test('the provider picker offers the catalog and selects that provider first model', async () => {
+  const { root, writes } = await mountClient({
+    enabled: true,
+    pressureRoutes: [{ provider: 'openai', model: 'gpt-6' }],
+    switchRoutes: [],
+    workspaces: [],
+  }, { catalog: CATALOG })
+  const provider = root.root.find(node => node.type === 'select' && node.props['aria-label'] === 'provider chainPressure 1')
+  assert.equal(provider.props.value, 'openai')
+  const values = provider.findAllByType('option').map(option => option.props.value)
+  assert.deepEqual(values, ['', 'openai', 'anthropic'])
+  await act(async () => { provider.props.onChange({ target: { value: 'anthropic' } }) })
+  assert.deepEqual(writes[0].ops[0].value, [{ provider: 'anthropic', model: 'claude-9' }])
+})
+
+test('the model picker is bound to the chosen provider and drops a stale effort', async () => {
+  const { root, writes } = await mountClient({
+    enabled: true,
+    pressureRoutes: [{ provider: 'openai', model: 'gpt-6', reasoningEffort: 'low' }],
+    switchRoutes: [],
+    workspaces: [],
+  }, { catalog: CATALOG })
+  const model = root.root.find(node => node.type === 'select' && node.props['aria-label'] === 'model chainPressure 1')
+  assert.equal(model.props.value, 'gpt-6')
+  assert.deepEqual(model.findAllByType('option').map(option => option.props.value), ['', 'gpt-6', 'gpt-6-mini'])
+  await act(async () => { model.props.onChange({ target: { value: 'gpt-6-mini' } }) })
+  assert.deepEqual(writes[0].ops[0].value, [{ provider: 'openai', model: 'gpt-6-mini' }])
+})
+
+test('the effort picker offers the model efforts and writes the chosen level', async () => {
+  const { root, writes } = await mountClient({
+    enabled: true,
+    pressureRoutes: [{ provider: 'openai', model: 'gpt-6' }],
+    switchRoutes: [],
+    workspaces: [],
+  }, { catalog: CATALOG })
+  const effort = root.root.find(node => node.type === 'select' && node.props['aria-label'] === 'effort chainPressure 1')
+  assert.deepEqual(effort.findAllByType('option').map(option => option.props.value), ['', 'low', 'high'])
+  await act(async () => { effort.props.onChange({ target: { value: 'high' } }) })
+  assert.deepEqual(writes[0].ops[0].value, [{ provider: 'openai', model: 'gpt-6', reasoningEffort: 'high' }])
+})
+
+test('a host refusal surfaces as a save failure notice', async () => {
+  const { root } = await mountClient({
+    enabled: true,
+    pressureRoutes: [],
+    switchRoutes: [],
+  }, { answer: async () => false })
+  const switches = root.root.findAll(node => node.props && node.props.role === 'switch')
+  await act(async () => { switches[0].props.onClick() })
+  const text = textOf(root)
+  assert.ok(text.includes('saveFailed'), 'the panel says the write was refused')
+  assert.ok(text.includes('enabled'), 'the notice names the section that failed')
+})
+
+test('an edit during an in-flight write is queued and applied to the latest list', async () => {
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  let blocked = true
+  const { root, writes } = await mountClient({
+    enabled: true,
+    pressureRoutes: [{ provider: 'openai', model: 'gpt-6' }],
+    switchRoutes: [],
+  }, {
+    catalog: CATALOG,
+    answer: async () => {
+      if (blocked) { blocked = false; await gate }
+      return true
+    },
+  })
+  const model = root.root.find(node => node.type === 'select'
+    && node.props['aria-label'] === 'model chainPressure 1')
+  await act(async () => { model.props.onChange({ target: { value: 'gpt-6-mini' } }) })
+  const add = root.root.findAll(node => node.type === 'button'
+    && node.children.join('').includes('addRoute'))
+  await act(async () => { add[0].props.onClick() })
+  assert.equal(writes.length, 1, 'the first write is still on the wire')
+  release()
+  await act(async () => {})
+  assert.equal(writes.length, 2, 'the queued edit is sent after the first settles')
+  assert.deepEqual(writes[0].ops[0].value, [{ provider: 'openai', model: 'gpt-6-mini' }])
+  assert.deepEqual(writes[1].ops[0].value, [
+    { provider: 'openai', model: 'gpt-6-mini' },
+    { provider: 'openai', model: 'gpt-6' },
+  ], 'the add is applied to the list the first edit produced')
+})
+
+test('a blur commit followed by a switch click keeps both edits', async () => {
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  let blocked = true
+  const { root, writes } = await mountClient({
+    enabled: true,
+    pressureRoutes: [],
+    switchRoutes: [],
+    workspaces: [{ path: '', enabled: true, switchRoutes: null, pressureRoutes: null }],
+  }, { answer: async () => { if (blocked) { blocked = false; await gate } return true } })
+  const path = root.root.find(node => node.type === 'input'
+    && node.props['aria-label'] === 'workspacePath 1')
+  await act(async () => { path.props.onChange({ target: { value: '/tmp/project' } }) })
+  const blurred = root.root.find(node => node.type === 'input'
+    && node.props['aria-label'] === 'workspacePath 1')
+  await act(async () => { blurred.props.onBlur() })
+  assert.equal(writes.length, 1, 'the blur write is on the wire')
+  const enabled = root.root.findAll(node => node.props && node.props.role === 'switch')
+    .find(node => node.props['aria-label'] === 'workspaceEnabled 1')
+  await act(async () => { enabled.props.onClick() })
+  assert.equal(writes.length, 1, 'the switch click is queued rather than dropped')
+  release()
+  await act(async () => {})
+  assert.equal(writes.length, 2)
+  const workspace = writes[1].ops[0].value[0]
+  assert.equal(workspace.path, '/tmp/project', 'the toggle is applied to the saved path')
+  assert.equal(workspace.enabled, false, 'the switch click is not lost behind the blur write')
+})
+
+test('a queued removal does not shift a later edit onto the wrong route', async () => {
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  let blocked = true
+  const routes = [
+    { provider: 'openai', model: 'gpt-6' },
+    { provider: 'anthropic', model: 'claude-9' },
+    { provider: 'openai', model: 'gpt-6-mini' },
+  ]
+  const { root, writes } = await mountClient({
+    enabled: true,
+    pressureRoutes: routes,
+    switchRoutes: [],
+    workspaces: [],
+  }, {
+    catalog: CATALOG,
+    answer: async () => { if (blocked) { blocked = false; await gate } return true },
+  })
+  const remove = root.root.find(node => node.type === 'button'
+    && node.props['aria-label'] === 'removeRoute chainPressure 1')
+  await act(async () => { remove.props.onClick() })
+  const model = root.root.find(node => node.type === 'select'
+    && node.props['aria-label'] === 'model chainPressure 3')
+  await act(async () => { model.props.onChange({ target: { value: 'gpt-6' } }) })
+  assert.equal(writes.length, 1, 'the removal is still on the wire')
+  release()
+  await act(async () => {})
+  assert.equal(writes.length, 2)
+  assert.deepEqual(writes[0].ops[0].value, [
+    { provider: 'anthropic', model: 'claude-9' },
+    { provider: 'openai', model: 'gpt-6-mini' },
+  ])
+  assert.deepEqual(writes[1].ops[0].value, [
+    { provider: 'anthropic', model: 'claude-9' },
+    { provider: 'openai', model: 'gpt-6' },
+  ], 'the edit follows its route after the earlier removal')
+})
+
+test('a blank number field commits nothing', async () => {
+  const { root, writes } = await mountClient({
+    enabled: true,
+    pressureRoutes: [],
+    switchRoutes: [],
+    attemptTimeoutMs: 120000,
+  })
+  const timeout = root.root.find(node => node.type === 'input'
+    && node.props['aria-label'] === 'timeout')
+  await act(async () => { timeout.props.onChange({ target: { value: '' } }) })
+  const blank = root.root.find(node => node.type === 'input'
+    && node.props['aria-label'] === 'timeout')
+  await act(async () => { blank.props.onBlur() })
+  assert.equal(writes.length, 0, 'an empty field is not a request to write zero')
+})
+
+test('a route list labels its provider, model and effort columns', async () => {
+  const { root } = await mountClient({
+    enabled: true,
+    pressureRoutes: [{ provider: 'openai', model: 'gpt-6' }],
+    switchRoutes: [],
+  })
+  const text = textOf(root)
+  assert.ok(text.includes('provider'), 'the provider column is labeled')
+  assert.ok(text.includes('model'), 'the model column is labeled')
+  assert.ok(text.includes('effort'), 'the effort column is labeled')
+})
+
+test('the switch uses the host geometry and theme tokens', async () => {
+  const { root } = await mountClient({
+    enabled: true,
+    pressureRoutes: [],
+    switchRoutes: [],
+  })
+  const toggle = root.root.findAll(node => node.props && node.props.role === 'switch')[0]
+  assert.equal(toggle.props.style.width, '36px')
+  assert.equal(toggle.props.style.height, '20px')
+  assert.equal(toggle.props.style.borderRadius, '999px')
+  assert.equal(toggle.props.style.padding, '2px')
+  assert.equal(toggle.props.style.background, 'var(--dsw-alias-brand-primary)')
+  const thumb = toggle.findAllByType('span').find(node => node.props['aria-hidden'] === true)
+  assert.equal(thumb.props.style.width, '16px')
+  assert.equal(thumb.props.style.transform, 'translate(16px)')
+  assert.equal(thumb.props.style.transition, 'transform .12s ease')
 })
 
 test('a toggle writes its own flat path', async () => {
@@ -134,12 +419,12 @@ test('a workspace row labels both switches instead of showing bare glyphs', asyn
   })
   const switches = root.root.findAll(node => node.props && node.props.role === 'switch')
   const labels = switches.map(node => node.props['aria-label'])
-  assert.ok(labels.includes('workspaceEnabled'), 'the enable switch is labeled')
-  assert.ok(labels.includes('workspaceInherit'), 'the inherit switch is labeled')
+  assert.ok(labels.includes('workspaceEnabled 1'), 'the enable switch is labeled with its card')
+  assert.ok(labels.includes('workspaceInherit 1'), 'the inherit switch is labeled with its card')
   assert.ok(labels.includes('enabled') && labels.includes('sessionFirst'), 'the global switches keep their labels')
 
   // Turning inheritance on clears this workspace's own chains.
-  const inheritSwitch = switches.find(node => node.props['aria-label'] === 'workspaceInherit')
+  const inheritSwitch = switches.find(node => node.props['aria-label'] === 'workspaceInherit 1')
   await act(async () => { inheritSwitch.props.onClick() })
   assert.equal(writes.length, 1)
   const workspace = writes[0].ops[0].value[0]
@@ -155,6 +440,7 @@ test('a disabled form refuses to write', async () => {
   const switches = root.root.findAll(node => node.props && node.props.role === 'switch')
   await act(async () => { switches[0].props.onClick() })
   assert.equal(writes.length, 0)
+  assert.ok(textOf(root).includes('notWritable'), 'a read-only panel explains why it is disabled')
 })
 
 test('the compaction-route definition claims only its own record', async () => {

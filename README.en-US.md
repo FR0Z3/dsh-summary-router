@@ -37,7 +37,7 @@ Under **Settings → Summary router** (the plugin detail page's config tab shows
 
 | Goal | Action |
 |---|---|
-| Cheap model for automatic compaction | add a route to the "cheap chain" |
+| Cheap model for automatic compaction | add a route to the "cheap chain", choosing the provider, model and supported reasoning effort from the live model catalog |
 | Stop model switches from being blocked | add a reliable route to the "fallback chain"; "try the session's own model first" is on by default and costs one extra call only when the old route is occasionally flaky — turn it off when the old route itself is unreliable |
 | Per-workspace routing | add a workspace path with its own routes; an empty list inherits the global chain |
 | Per-session routing | run `/compact-model provider/model [effort]` in the session |
@@ -45,6 +45,8 @@ Under **Settings → Summary router** (the plugin detail page's config tab shows
 | See which model wrote a compaction | "Show the summary model under each compaction" is on by default: every automatic and manual compaction adds one line under its marker — "Summary by provider/model · auto/manual", tagged when the router rerouted it |
 
 An empty chain means the trigger is not rerouted at all, exactly as if the plugin were absent.
+
+Provider, model and reasoning effort are chosen from dropdowns over the model catalog. When the catalog as a whole cannot be read, those fields fall back to text input; when one provider fails to enumerate, or a saved route is no longer listed, the affected field keeps its value and is marked "not in catalog" instead of being cleared by a refresh.
 
 Advanced holds the window safety margin, the per-attempt timeout, the cool-down after a total failure, and the auxiliary purposes to match; field reference is in [docs/DETAIL.md](docs/DETAIL.md).
 
