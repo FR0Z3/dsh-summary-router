@@ -263,10 +263,19 @@ window.__ModuleLoader__.load({
       }
     }
 
-    /** Load once per mount; the explicit reload button covers a provider added later. */
+    /**
+     * Load the catalog once per mount; the explicit reload button covers a
+     * provider added later.
+     *
+     * The `remote` service is read through `ctx.get` rather than declared as an
+     * injection, so the panel still registers on a client that lacks it. That
+     * costs one retry: a service that lands after the mount would otherwise
+     * leave the pickers in text mode until the panel is reopened.
+     */
     function useCatalog(ctx) {
       const [catalog, setCatalog] = React.useState(EMPTY_CATALOG)
       const version = React.useRef(0)
+      const retried = React.useRef(false)
       const reload = React.useCallback(async () => {
         const current = ++version.current
         setCatalog(value => ({ ...value, status: 'loading' }))
@@ -277,6 +286,12 @@ window.__ModuleLoader__.load({
         void reload()
         return () => { version.current += 1 }
       }, [reload])
+      React.useEffect(() => {
+        if (retried.current || catalog.status !== 'ready' || catalog.unavailable !== true) return undefined
+        retried.current = true
+        const timer = setTimeout(() => { void reload() }, 1500)
+        return () => { clearTimeout(timer) }
+      }, [catalog, reload])
       return [catalog, reload]
     }
 
@@ -405,6 +420,11 @@ window.__ModuleLoader__.load({
      * the array. Object identity covers our own arrays; a Host response can
      * replace every object, so the id tag is carried across an edit and a
      * content match re-tags a row the Host re-decoded while it waited.
+     *
+     * The map lives at module scope, so an id keeps meaning across renders. Two
+     * byte-identical routes are the one case the content match cannot separate:
+     * a queued edit lands on the earlier one. That is harmless for a toggle or a
+     * removal, and a rename of one of them is a no-op on the other.
      */
     let nextRowId = 0
     const rowIds = new WeakMap()
@@ -624,8 +644,10 @@ window.__ModuleLoader__.load({
     function Toggle({ label, ariaLabel, hint, checked, onChange, disabled }) {
       return h('div', { style: styles.section },
         h('div', { style: styles.switchRow },
+          // The switch carries the accessible name (with its row scope); the
+          // visible caption is hidden from AT so it is not announced twice.
           h(Switch, { checked, disabled, label: ariaLabel ?? label, onChange }),
-          h('span', { style: styles.title }, label),
+          h('span', { style: styles.title, 'aria-hidden': true }, label),
         ),
         hint === undefined ? null : h('div', { style: styles.hint }, hint),
       )
@@ -796,31 +818,32 @@ window.__ModuleLoader__.load({
           while (queue.current.length > 0) {
             const op = queue.current.shift()
             if (alive.current) setQueued(queue.current.length)
-            const live = valuesNow()
-            const base = shadow === undefined ? live : { ...live, ...shadow }
-            const target = form ?? config.target
-            let nextValue
             let accepted = false
+            // Everything one op needs sits inside this fence: a thrown updater
+            // or a failing live read must still settle the op, or a queued write
+            // would hang forever with no notice.
             try {
-              nextValue = typeof op.next === 'function' ? op.next(base[op.path[0]]) : op.next
+              const live = valuesNow()
+              const base = shadow === undefined ? live : { ...live, ...shadow }
+              const target = form ?? config.target
+              const nextValue = typeof op.next === 'function' ? op.next(base[op.path[0]]) : op.next
               accepted = await target.mutate([{ op: 'set', path: op.path, value: nextValue }])
+              if (accepted) {
+                shadow = { ...(shadow ?? {}), [op.path[0]]: nextValue }
+              } else {
+                if (alive.current) setNotice(`${t('saveFailed')} · ${labelOfPath(op.path[0])}`)
+                failed = true
+                shadow = undefined
+              }
             } catch (error) {
               if (alive.current) {
                 setNotice(`${t('saveFailed')} · ${labelOfPath(op.path[0])}: ${error?.message ?? error}`)
               }
               failed = true
               shadow = undefined
-              op.resolve(false)
-              continue
+            } finally {
+              op.resolve(accepted)
             }
-            if (!accepted) {
-              if (alive.current) setNotice(`${t('saveFailed')} · ${labelOfPath(op.path[0])}`)
-              failed = true
-              shadow = undefined
-            } else {
-              shadow = { ...(shadow ?? {}), [op.path[0]]: nextValue }
-            }
-            op.resolve(accepted)
           }
         } finally {
           draining.current = false
@@ -982,8 +1005,8 @@ window.__ModuleLoader__.load({
         }, () => h(Panel, { t, ctx })))
 
         // The Plugins page shows the same panel on the bundle's own config tab.
-        // This host passes no page form there, so writes go through the shared
-        // config form; a host that passes one is still honoured by useConfig.
+        // It owns a read/write fence and passes it as `form`; a host that passes
+        // none is served by the shared config form, which `useConfig` picks.
         ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
           name: 'plugins.bundle.config',
           key: NS,

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.1
+
+- Retry the catalog once when the \emote\ service only appears after the panel mounts, and keep the service out of \inject\ so the panel still registers on a client without it. Previously a late service left the pickers in text mode until the panel was reopened.
+- Settle every queued write. A thrown updater or a failing live read used to leave that op's promise unresolved with no notice; each op now resolves in a \inally\ and the queue continues.
+- Stop the visible caption under each switch from being announced twice: the switch carries the accessible name, the caption is hidden from assistive tech.
+- Correct a comment that claimed the Plugins page passes no form, and document the row-identity limit for two byte-identical routes.
+
 ## 0.4.0
 
 - Fix the plugin icon: `icon.svg` ended with an invalid `</</svg>` tag, so Plugin Manager could not decode it and kept its default artwork. The icon is redrawn on the 36×36 grid in the blue gradient family the shipped icons use, with a solid chosen route and a lighter fallback branch.

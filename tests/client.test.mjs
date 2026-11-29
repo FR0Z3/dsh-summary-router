@@ -26,6 +26,7 @@ async function mountClient(value = {}, options = {}) {
   const {
     writable = true,
     catalog,
+    remote,
     answer = async () => true,
   } = options
   const writes = []
@@ -82,6 +83,9 @@ async function mountClient(value = {}, options = {}) {
         return { get: id => (id === `include:${NS}` || id === NS ? store : undefined) }
       }
       if (key === 'remote.session' || key === 'remote') {
+        // `remote` lets a test serve the service late; the default answers from
+        // `catalog` as soon as the panel mounts.
+        if (remote !== undefined) return remote()
         if (catalog === undefined) return undefined
         return { modelCatalog: async () => ({ ok: true, value: catalog }) }
       }
@@ -480,4 +484,80 @@ test('the compaction-route row names the model and the trigger', async () => {
   assert.ok(text.includes('codex-plus/gpt-6-luna'))
   assert.ok(text.includes('triggerManual'), 'a manual compaction says so')
   assert.ok(!text.includes('rerouted'), 'an untouched route carries no reroute tag')
+})
+test('the reload button recovers a catalog the remote served late', async () => {
+  let available = false
+  const { root } = await mountClient({
+    enabled: true, pressureRoutes: [], switchRoutes: [], workspaces: [],
+  }, {
+    remote: () => (available ? { modelCatalog: async () => ({ ok: true, value: CATALOG }) } : undefined),
+  })
+  // Without a catalog the route fields are text inputs, not pickers.
+  assert.equal(root.root.findAllByType('select').length, 0, 'no picker before the service exists')
+  assert.ok(textOf(root).includes('modelsUnavailable'))
+  available = true
+  const reload = root.root.findAll(node => node.type === 'button' && node.children.join('').includes('modelsReload'))
+  assert.equal(reload.length, 1, 'the status row offers a reload')
+  await act(async () => {
+    reload[0].props.onClick()
+    // The reload awaits its Remote round-trip, so settle on a macrotask.
+    await new Promise(resolve => setImmediate(resolve))
+  })
+  assert.ok(!textOf(root).includes('modelsUnavailable'))
+  assert.ok(textOf(root).includes('modelsCount'), 'the status row reports the catalog size')
+  // A route added now is built from the catalog, so it renders as pickers.
+  const add = root.root.findAll(node => node.type === 'button' && node.children.join('').includes('addRoute'))
+  await act(async () => { add[0].props.onClick() })
+  assert.ok(root.root.findAllByType('select').length >= 2, 'the added route uses the pickers')
+})
+
+test('an unavailable catalog retries once when the remote appears', async () => {
+  let available = false
+  const { root } = await mountClient({
+    enabled: true, pressureRoutes: [], switchRoutes: [], workspaces: [],
+  }, {
+    remote: () => (available ? { modelCatalog: async () => ({ ok: true, value: CATALOG }) } : undefined),
+  })
+  assert.ok(textOf(root).includes('modelsUnavailable'), 'the first mount sees no service')
+  available = true
+  // The retry is deliberate and bounded: one delayed attempt per mount.
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 1700)) })
+  assert.ok(!textOf(root).includes('modelsUnavailable'), 'the retry picks the service up')
+  assert.ok(textOf(root).includes('modelsCount'))
+})
+
+test('a thrown write settles its edit and the queue keeps going', async () => {
+  const failures = []
+  const { root, writes } = await mountClient({
+    enabled: true, pressureRoutes: [], switchRoutes: [], workspaces: [],
+  }, {
+    answer: async () => {
+      failures.push(writes.length)
+      if (failures.length === 1) throw new Error('boom')
+      return true
+    },
+  })
+  const switches = root.root.findAll(node => node.props && node.props.role === 'switch')
+  await act(async () => {
+    switches[0].props.onClick()
+    switches[0].props.onClick()
+    await Promise.resolve()
+    await Promise.resolve()
+  })
+  assert.equal(writes.length, 2, 'the second edit still reached the form')
+  // The first edit threw; its notice names the field and keeps the reason.
+  assert.equal(failures.length, 2, 'both edits settled')
+  const text = textOf(root)
+  assert.ok(text.includes('saveFailed'))
+  assert.ok(text.includes('boom'))
+})
+
+test('the visible caption is hidden from assistive tech so the switch is read once', async () => {
+  const { root } = await mountClient({
+    enabled: true, pressureRoutes: [], switchRoutes: [], workspaces: [],
+  })
+  const captions = root.root.findAll(node => node.type === 'span' && node.props['aria-hidden'] === true)
+  assert.ok(captions.length >= 2, 'each toggle caption is marked aria-hidden')
+  const switches = root.root.findAll(node => node.props && node.props.role === 'switch')
+  assert.ok(switches.every(node => typeof node.props['aria-label'] === 'string'))
 })
