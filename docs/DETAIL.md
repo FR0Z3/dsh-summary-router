@@ -67,6 +67,10 @@ const options = { provider, model, messages, maxTokens, sessionId, purpose: 'com
 | `announceReroute` | 摘要改由别的模型写时，在会话里留一行提示（`form: 'notice'` 的 user message，进入模型上下文；默认关） |
 | `inlineModel` | 每次压缩结束后写一条 `plugin:dsh-summary-router/compacted` 记录（provider / model / 是否手动 / 是否改道），供会话流在「已压缩」标记下渲染一行；只写日志，不进模型上下文（默认开） |
 
+**设置页**：服务商、模型和推理等级优先从 Host 的实时模型目录读取后下拉选择；新增路线优先用目录里的默认模型，没有默认值时用第一条，避免写出一条空路线。模型目录整体不可用时这些字段退回文本框；某个服务商读取失败或已保存的路线不在目录里时，对应字段保留原值并标注「不在目录中」。开关按 Host `Switch` 的 36×20 尺寸、16px 滑块、配色和焦点环用主题 token 复刻；每次写入串行执行，由配置表单自己取最新 revision，不再用渲染时读到的旧 revision 去撞 Host 的版本栅栏。
+
+工作区的 `sessionFirst`（换模型时是否先试会话自己的模型）目前只能写在 YAML 配置里，设置页不渲染这个字段。
+
 会话级覆盖由命令写入会话日志（`plugin:dsh-summary-router/selected`，`ignorable` 标记，随会话恢复）。
 
 ## 兼容性
