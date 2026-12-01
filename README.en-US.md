@@ -73,8 +73,9 @@ Both plugins can stay enabled. The rule is decided by the route on the summary r
   - **Same provider as the chain's first route**: its model runs first with its own reasoning effort, and our chain backs it up; later attempts keep their own efforts.
   - **Different provider**: our chain stays in charge. Cross-provider agreement cannot be assumed, and an unblocked model switch is what this plugin exists for.
 - **Request route = the session's committed route** → no upstream choice; the chains apply normally.
+- **An explicit-route mark on the request** → the caller has already committed this call to a route inside its own compaction transaction (`Symbol.for('dsh.llm/stream.explicit-route')`; the guard's isolated fold sets it). This plugin passes it through and stays out of the way, because rerouting it would make the checkpoint name a model that never ran.
 
-`switchSessionFirst: true` makes the switch chain start at the session's own route, so a guard target on another provider falls into the "different provider" case above and is overridden.
+`switchSessionFirst: true` makes the switch chain start at the session's own route, so an unmarked external summary request aimed at a guard target on another provider falls into the "different provider" case above and is overridden; a fold the guard starts carries the explicit-route mark and keeps its own model. In the other direction, the attempts this plugin dispatches carry its `dsh-summary-router.routed` mark, which the guard honours, so a chain attempt is never rewritten a second time.
 
 ## Limits
 

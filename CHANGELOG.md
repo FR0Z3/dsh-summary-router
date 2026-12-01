@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Leave a request another component already committed to a route alone. When a summary call carries `Symbol.for('dsh.llm/stream.explicit-route')` — the surcharge guard sets it on the summary call of its own compaction transaction — the listener now passes it through instead of rerouting it through the chain. Before this, the guard's isolated fold could run on our chain route while `compaction/summary` recorded the model the guard had configured, so the transcript named a model that never ran. A request without the mark keeps the previous precedence rule.
+
 ## 0.4.1
 
 - Retry the catalog once when the \emote\ service only appears after the panel mounts, and keep the service out of \inject\ so the panel still registers on a client without it. Previously a late service left the pickers in text mode until the panel was reopened.

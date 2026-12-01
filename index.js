@@ -26,6 +26,15 @@ import {
 /** Marks a request this plugin already routed, so the replacement call cannot re-enter. */
 const ROUTED = Symbol.for('dsh-summary-router.routed')
 
+/**
+ * Marks a compaction request whose route another component chose on purpose —
+ * the surcharge guard sets it on the summary call of its own compaction
+ * transaction. Rerouting it would replace a route the caller already committed
+ * to, and the durable `compaction/summary` would then name a model that never
+ * ran.
+ */
+const EXPLICIT_ROUTE = Symbol.for('dsh.llm/stream.explicit-route')
+
 /** Plugin-record type carrying the per-session selection, safe to replay on resume. */
 const RECORD = 'plugin:dsh-summary-router/selected'
 
@@ -608,6 +617,9 @@ export function apply(ctx, rawConfig) {
 
   ctx.on('llm/stream', (options, next) => {
     if (options[ROUTED] === true) return next()
+    // A component that already committed this request to a route owns it; the
+    // chain must not replace a summary model someone else chose deliberately.
+    if (options[EXPLICIT_ROUTE] === true) return next()
     // Ordinary conversation requests carry no purpose; returning early keeps
     // every loop-built call out of this plugin's configuration work.
     if (options.purpose === undefined) return next()

@@ -247,6 +247,25 @@ test('a different-provider explicit choice is overridden by our chain', async ()
   assert.deepEqual(fx.calls.map(call => call.provider), ['router-cheap'])
 })
 
+test('a summary another component already committed to a route is left alone', async () => {
+  // The surcharge guard marks the summary call of its own compaction
+  // transaction. Rerouting that request would replace a route the caller
+  // already committed to, and the checkpoint would name a model that never ran.
+  // The key is read from another repository with no shared module, so its
+  // string is the contract: `dsh.llm/stream.explicit-route`.
+  const explicit = Symbol.for('dsh.llm/stream.explicit-route')
+  assert.equal(explicit.description, 'dsh.llm/stream.explicit-route')
+  const fx = harness({ pressureRoutes: [{ provider: 'router-cheap', model: 'r1' }] })
+  fx.sessions.set('s1', sessionOf({ header: ['tianxun-1', 'flash'] }))
+  const result = await summarize(fx, {
+    provider: 'guard-cheap',
+    model: 'g1',
+    [Symbol.for('dsh.llm/stream.explicit-route')]: true,
+  })
+  assert.equal(result.defaultCalled.value, true)
+  assert.equal(fx.calls.length, 0)
+})
+
 test('a route that throws before returning a stream still falls through', async () => {
   const fx = harness(
     { pressureRoutes: [{ provider: 'x', model: 'one' }, { provider: 'y', model: 'two' }] },
