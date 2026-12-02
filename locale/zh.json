@@ -48,7 +48,7 @@
   "purposes": "匹配的辅助调用类别",
   "purposesHint": "逗号分隔；摘要调用固定是 compaction。",
   "commandTitle": "会话内命令",
-  "commandHint": "/compact-model 查看当前路线；/compact-model provider/model [等级] 只在当前会话固定一条路线；/compact-model off 清除。",
+  "commandHint": "/compact-model 查看当前路线；/compact-model provider/model [等级] 只在当前会话固定一条路线；/compact-model off 清除该固定；/compact-model disable 让本会话完全不接管。",
   "sidebarTitle": "摘要路由",
   "sidebarHint": "查看和修改压缩摘要使用哪些模型。",
   "modelsLoading": "正在读取模型目录…",

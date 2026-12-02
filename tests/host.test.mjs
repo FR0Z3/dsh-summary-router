@@ -485,7 +485,7 @@ test('the command rejects extra tokens and accepts a case-insensitive off', asyn
   assert.equal(fx.calls.at(-1).provider, 'cheap', 'the session falls back to the configured chain')
 })
 
-test('off names the chain that takes over, and none stops routing altogether', async () => {
+test('off says routing is still on, and disable stops it altogether', async () => {
   const records = []
   setRecordWriter((session, type, data) => records.push({ type, data }))
   const fx = harness({ pressureRoutes: [{ provider: 'cheap', model: 'small' }] })
@@ -493,32 +493,48 @@ test('off names the chain that takes over, and none stops routing altogether', a
   fx.sessions.set('s1', session)
   const command = fx.commands.find(definition => definition.name === 'compact-model')
 
-  // A user who reads "off" as "stop routing" must be able to see the
-  // difference: the reply names the chain that now applies and points at `none`.
+  // Start from a pin, so `off` has something to actually clear: without this the
+  // reply would read the same even if `off` did nothing at all.
+  await command.handler({ agent: { session }, rawInput: 'pinned/model' })
   const cleared = await command.handler({ agent: { session }, rawInput: 'off' })
   assert.equal(cleared.kind, 'success')
-  assert.match(cleared.text, /configured chains apply again/)
+  // A user who reads "off" as "stop routing" must be told what is still on:
+  // the reply leads with that and points at the real opt-out.
+  assert.match(cleared.text, /routing is still on/)
   assert.match(cleared.text, /next summary: cheap\/small \(global, pressure\)/)
-  assert.match(cleared.text, /\/compact-model none/)
+  assert.match(cleared.text, /\/compact-model disable/)
   assert.deepEqual(records.at(-1).data, { cleared: true })
 
   await summarize(fx)
   assert.equal(fx.calls.at(-1).provider, 'cheap', 'off still uses the configured chain')
 
-  // `none` is the real opt-out: the request keeps whatever route its backend
+  // `disable` is the real opt-out: the request keeps whatever route its backend
   // chose, and the decision survives a resume through the recorded flag.
-  const suppressed = await command.handler({ agent: { session }, rawInput: 'NONE' })
+  const suppressed = await command.handler({ agent: { session }, rawInput: 'DISABLE' })
   assert.equal(suppressed.kind, 'success')
-  assert.match(suppressed.text, /opted out of compaction routing/)
+  assert.match(suppressed.text, /Routing is now disabled for this session/)
   assert.deepEqual(records.at(-1).data, { suppressed: true })
   const before = fx.calls.length
   const result = await summarize(fx)
   assert.equal(result.defaultCalled.value, true, 'the caller keeps its own route')
   assert.equal(fx.calls.length, before)
 
+  // Status has to explain the state, or an empty-looking chain sends the user
+  // to configure one that will keep doing nothing.
   const status = await command.handler({ agent: { session }, rawInput: 'status' })
   assert.equal(status.kind, 'success')
+  assert.match(status.text, /session: opted out of routing/)
   assert.match(status.text, /\(not rerouted\)/)
+
+  // `off` is also the way back from `disable`, and the reply has to show the
+  // chain taking over again — the case the pin-based start above cannot reach.
+  const restored = await command.handler({ agent: { session }, rawInput: 'off' })
+  assert.equal(restored.kind, 'success')
+  assert.match(restored.text, /next summary: cheap\/small \(global, pressure\)/)
+  assert.doesNotMatch(restored.text, /no chain applies/)
+  const after = await command.handler({ agent: { session }, rawInput: 'status' })
+  assert.doesNotMatch(after.text, /opted out of routing/)
+  setRecordWriter(undefined)
 })
 
 test('the session command pins a route and clears it again', async () => {

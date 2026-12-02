@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Add `/compact-model none`, the real per-session opt-out. `/compact-model off` only clears the session override, so the workspace and global chains still applied, which reads as "off did nothing" when a chain is configured for the workspace. `off` now names the route the next summary will actually use and points at `none`; `none` records a `suppressed` flag that makes every chain scope yield for that session, and it survives a resume.
+- Add `/compact-model disable`, the real per-session opt-out. `/compact-model off` only clears the session override, so the workspace and global chains still applied, which reads as "off did nothing" when a chain is configured for the workspace. `off` now names the route the next summary will actually use and points at `disable`; `disable` records a `suppressed` flag that makes every chain scope yield for that session, and it survives a resume.
 
 ## 0.5.0
 

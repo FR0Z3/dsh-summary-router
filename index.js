@@ -450,14 +450,23 @@ async function* routeCompaction(ctx, config, plan, options, state) {
 
 /** One-line answer for `/compact-model status`: what the router would do here. */
 function statusText(config, evidence) {
-  const plan = selectChain(config, evidence)
   const context = {
     cwd: evidence.cwd,
     header: evidence.committed,
     pending: evidence.pending,
     override: evidence.override,
   }
+  // `selectChain` classifies the trigger from `header`/`pending`; passing the
+  // evidence object itself would leave `header` undefined and make every answer
+  // read as `pressure`, contradicting the `pending route` line below.
+  const plan = selectChain(config, context)
   const lines = [`enabled: ${config.enabled}`]
+  // Without this line a session that opted out looks exactly like one whose
+  // chains are empty, and the natural next move — configuring a chain — would
+  // keep doing nothing.
+  if (evidence.override?.suppressed === true) {
+    lines.push('session: opted out of routing (/compact-model off restores it)')
+  }
   lines.push(`workspace: ${workspaceFor(config, evidence.cwd)?.path ?? 'none'}`)
   for (const trigger of ['switch', 'pressure']) {
     const chain = selectChain(config, context, trigger)
@@ -670,15 +679,15 @@ export function apply(ctx, rawConfig) {
   /**
    * Per-session override command: `/compact-model` reports the effective routes,
    * `/compact-model off` clears the override so the configured chains apply
-   * again, `/compact-model none` opts this session out of routing entirely, and
-   * `/compact-model provider/model` (optionally with a reasoning effort) points
-   * both chains at one route.
+   * again, `/compact-model disable` opts this session out of routing entirely,
+   * and `/compact-model provider/model` (optionally with a reasoning effort)
+   * points both chains at one route.
    */
   ctx.inject(['commands'], scope => {
     scope.effect(() => scope.commands.register({
       name: 'compact-model',
       description: 'Choose the model that writes this session\'s compaction summaries',
-      input: { hint: '<provider>/<model> [effort] | off | none' },
+      input: { hint: '<provider>/<model> [effort] | off | disable' },
       handler: async ({ agent, rawInput, signal }) => {
         if (signal?.aborted) return { kind: 'error', text: 'Compaction route change cancelled.' }
         const session = agent?.session
@@ -697,31 +706,41 @@ export function apply(ctx, rawConfig) {
           state.override = undefined
           state.overrideLoaded = true
           const persisted = await appendRecord(ctx, session, RECORD, { cleared: true })
-          // Say what "again" means: the configured chains, with the one this
-          // session would take next, so a user who expected no routing at all
-          // can see the difference and reach for `none`. The evidence is
-          // rebuilt because the snapshot still carries the override just
-          // cleared.
+          // Say what "off" left in place: the configured chains still apply.
+          // Lead with that, because the user's expectation was "nothing routes
+          // now" and a reply that opens with what was cleared buries the answer.
+          // The plan is rebuilt after the override is gone, so the route named
+          // is the one the next summary will really use.
           const after = safePlan(session, state)
-          const effective = after.problem === undefined && after.plan !== undefined
-            ? `${routeLabel(after.plan.chain[0])} (${scopeName(after.plan.source)}, ${after.plan.trigger})`
-            : undefined
+          const enabled = after.problem === undefined && normalizeConfig(rawConfig).enabled
+          const first = enabled && after.plan !== undefined ? after.plan.chain[0] : undefined
+          // A switch chain leads with the session's own route; labelling that
+          // with the chain's scope would read as "the global chain picked it".
+          const next = first === undefined
+            ? undefined
+            : first.own === true
+              ? `${routeLabel(first)} (the session's own route)`
+              : `${routeLabel(first)} (${scopeName(after.plan.source)}, ${after.plan.trigger})`
+          const headline = !enabled
+            ? 'The session pin is cleared. Routing is off for this plugin, so nothing is rerouted.'
+            : next === undefined
+              ? 'The session pin is cleared, but no chain applies to this session right now, so nothing is rerouted.'
+              : `The session pin is cleared, but routing is still on: the configured chain applies — next summary: ${next}.`
           return {
             kind: 'success',
-            text: 'Cleared the session override; the configured chains apply again'
-              + `${effective === undefined ? ' (nothing to reroute right now).' : ` — next summary: ${effective}`}`
-              + '\nUse /compact-model none to opt this session out of routing entirely.'
+            text: `${headline}\nUse /compact-model disable to stop routing for this session entirely.`
               + `${persisted ? '' : '\nNot persisted: the session log could not be written.'}`,
           }
         }
-        if (keyword === 'none') {
+        if (keyword === 'disable') {
           state.override = { suppressed: true }
           state.overrideLoaded = true
           const persisted = await appendRecord(ctx, session, RECORD, { suppressed: true })
           return {
             kind: 'success',
-            text: 'This session is now opted out of compaction routing: every summary keeps the route its backend chose.'
-              + '\nUse /compact-model off to bring the configured chains back.'
+            text: 'Routing is now disabled for this session: every summary keeps the route its backend chose,'
+              + ' at any workspace or global scope.'
+              + '\n/compact-model off brings the configured chains back.'
               + `${persisted ? '' : '\nNot persisted: the session log could not be written.'}`,
           }
         }
@@ -731,7 +750,7 @@ export function apply(ctx, rawConfig) {
         }
         const slash = head.indexOf('/')
         if (slash <= 0 || slash === head.length - 1) {
-          return { kind: 'error', text: 'Use /compact-model <provider>/<model> [effort], off, none, or no argument.' }
+          return { kind: 'error', text: 'Use /compact-model <provider>/<model> [effort], off, disable, or no argument.' }
         }
         const route = normalizeRoute({
           provider: head.slice(0, slash),

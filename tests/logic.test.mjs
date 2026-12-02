@@ -157,7 +157,7 @@ test('an empty or disabled plan reroutes nothing', () => {
 })
 
 test('a suppressed session takes no chain, whatever the scopes say', () => {
-  // `/compact-model none` records this flag; it must beat the session pin, the
+  // `/compact-model disable` records this flag; it must beat the session pin, the
   // workspace chain and the global chain alike.
   const config = normalizeConfig({
     pressureRoutes: [route('g', 'global')],

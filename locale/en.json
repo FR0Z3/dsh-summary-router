@@ -48,7 +48,7 @@
   "purposes": "Auxiliary call purposes",
   "purposesHint": "Comma separated; the summarizer's purpose is compaction.",
   "commandTitle": "Session command",
-  "commandHint": "/compact-model shows the routes; /compact-model provider/model [effort] pins one route for this session; /compact-model off clears it.",
+  "commandHint": "/compact-model shows the routes; /compact-model provider/model [effort] pins one route for this session; /compact-model off clears that pin; /compact-model disable stops routing for this session.",
   "sidebarTitle": "Summary router",
   "sidebarHint": "See and change the models compaction summaries use.",
   "modelsLoading": "Reading the model catalog…",
