@@ -485,6 +485,42 @@ test('the command rejects extra tokens and accepts a case-insensitive off', asyn
   assert.equal(fx.calls.at(-1).provider, 'cheap', 'the session falls back to the configured chain')
 })
 
+test('off names the chain that takes over, and none stops routing altogether', async () => {
+  const records = []
+  setRecordWriter((session, type, data) => records.push({ type, data }))
+  const fx = harness({ pressureRoutes: [{ provider: 'cheap', model: 'small' }] })
+  const session = sessionOf()
+  fx.sessions.set('s1', session)
+  const command = fx.commands.find(definition => definition.name === 'compact-model')
+
+  // A user who reads "off" as "stop routing" must be able to see the
+  // difference: the reply names the chain that now applies and points at `none`.
+  const cleared = await command.handler({ agent: { session }, rawInput: 'off' })
+  assert.equal(cleared.kind, 'success')
+  assert.match(cleared.text, /configured chains apply again/)
+  assert.match(cleared.text, /next summary: cheap\/small \(global, pressure\)/)
+  assert.match(cleared.text, /\/compact-model none/)
+  assert.deepEqual(records.at(-1).data, { cleared: true })
+
+  await summarize(fx)
+  assert.equal(fx.calls.at(-1).provider, 'cheap', 'off still uses the configured chain')
+
+  // `none` is the real opt-out: the request keeps whatever route its backend
+  // chose, and the decision survives a resume through the recorded flag.
+  const suppressed = await command.handler({ agent: { session }, rawInput: 'NONE' })
+  assert.equal(suppressed.kind, 'success')
+  assert.match(suppressed.text, /opted out of compaction routing/)
+  assert.deepEqual(records.at(-1).data, { suppressed: true })
+  const before = fx.calls.length
+  const result = await summarize(fx)
+  assert.equal(result.defaultCalled.value, true, 'the caller keeps its own route')
+  assert.equal(fx.calls.length, before)
+
+  const status = await command.handler({ agent: { session }, rawInput: 'status' })
+  assert.equal(status.kind, 'success')
+  assert.match(status.text, /\(not rerouted\)/)
+})
+
 test('the session command pins a route and clears it again', async () => {
   const records = []
   setRecordWriter((session, type, data) => records.push({ type, data }))

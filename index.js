@@ -669,14 +669,16 @@ export function apply(ctx, rawConfig) {
 
   /**
    * Per-session override command: `/compact-model` reports the effective routes,
-   * `/compact-model off` clears the override, and `/compact-model provider/model`
-   * (optionally with a reasoning effort) points both chains at one route.
+   * `/compact-model off` clears the override so the configured chains apply
+   * again, `/compact-model none` opts this session out of routing entirely, and
+   * `/compact-model provider/model` (optionally with a reasoning effort) points
+   * both chains at one route.
    */
   ctx.inject(['commands'], scope => {
     scope.effect(() => scope.commands.register({
       name: 'compact-model',
       description: 'Choose the model that writes this session\'s compaction summaries',
-      input: { hint: '<provider>/<model> [effort] | off' },
+      input: { hint: '<provider>/<model> [effort] | off | none' },
       handler: async ({ agent, rawInput, signal }) => {
         if (signal?.aborted) return { kind: 'error', text: 'Compaction route change cancelled.' }
         const session = agent?.session
@@ -695,10 +697,32 @@ export function apply(ctx, rawConfig) {
           state.override = undefined
           state.overrideLoaded = true
           const persisted = await appendRecord(ctx, session, RECORD, { cleared: true })
+          // Say what "again" means: the configured chains, with the one this
+          // session would take next, so a user who expected no routing at all
+          // can see the difference and reach for `none`. The evidence is
+          // rebuilt because the snapshot still carries the override just
+          // cleared.
+          const after = safePlan(session, state)
+          const effective = after.problem === undefined && after.plan !== undefined
+            ? `${routeLabel(after.plan.chain[0])} (${scopeName(after.plan.source)}, ${after.plan.trigger})`
+            : undefined
           return {
             kind: 'success',
-            text: 'This session uses the configured compaction chain again.'
-              + `${persisted ? '' : ' (not persisted: the session log could not be written)'}`,
+            text: 'Cleared the session override; the configured chains apply again'
+              + `${effective === undefined ? ' (nothing to reroute right now).' : ` — next summary: ${effective}`}`
+              + '\nUse /compact-model none to opt this session out of routing entirely.'
+              + `${persisted ? '' : '\nNot persisted: the session log could not be written.'}`,
+          }
+        }
+        if (keyword === 'none') {
+          state.override = { suppressed: true }
+          state.overrideLoaded = true
+          const persisted = await appendRecord(ctx, session, RECORD, { suppressed: true })
+          return {
+            kind: 'success',
+            text: 'This session is now opted out of compaction routing: every summary keeps the route its backend chose.'
+              + '\nUse /compact-model off to bring the configured chains back.'
+              + `${persisted ? '' : '\nNot persisted: the session log could not be written.'}`,
           }
         }
         const [head, ...rest] = argument.split(/\s+/)
@@ -707,7 +731,7 @@ export function apply(ctx, rawConfig) {
         }
         const slash = head.indexOf('/')
         if (slash <= 0 || slash === head.length - 1) {
-          return { kind: 'error', text: 'Use /compact-model <provider>/<model> [effort], off, or no argument.' }
+          return { kind: 'error', text: 'Use /compact-model <provider>/<model> [effort], off, none, or no argument.' }
         }
         const route = normalizeRoute({
           provider: head.slice(0, slash),

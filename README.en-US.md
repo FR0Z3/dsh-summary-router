@@ -43,6 +43,7 @@ Under **Settings → Summary router** (the plugin detail page's config tab shows
 | Per-session routing | run `/compact-model provider/model [effort]` in the session |
 | See when routing fires | turn on "Announce rerouted summaries"; each summary written by another model leaves one line in the session |
 | See which model wrote a compaction | "Show the summary model under each compaction" is on by default: every automatic and manual compaction adds one line under its marker — "Summary by provider/model · auto/manual", tagged when the router rerouted it |
+| Opt one session out completely | `/compact-model none` keeps every summary on the route its backend chose |
 
 An empty chain means the trigger is not rerouted at all, exactly as if the plugin were absent.
 
@@ -58,7 +59,8 @@ Advanced holds the window safety margin, the per-attempt timeout, the cool-down 
 - `/compact-model provider/model [effort]` pins one route for this session (both chains, and it skips the "own model first" step). It is written to the session log as a `plugin:` record, so it survives resume.
   - It pre-checks before pinning: the route must resolve (`resolveModelInfo`), a chosen effort must be servable on that model (`resolveCallConfig`), and if the current history no longer fits the route's window it says so ("will be skipped").
   - More than one effort token is a usage error instead of being silently ignored.
-- `/compact-model off` clears the session override and returns to the global/workspace chains (case-insensitive).
+- `/compact-model off` clears the session override and returns to the global/workspace chains (case-insensitive). The reply names the route the next summary will actually use, so "override cleared but a chain still applies" is visible at a glance; use `none` to stop routing altogether.
+- `/compact-model none` opts this session out of compaction routing entirely: every summary keeps the route its backend chose, as if the plugin were not installed. The choice is written to the session log and survives a resume.
 - If the log write fails, the success reply says "not persisted" instead of pretending.
 
 ### BetterSidebar

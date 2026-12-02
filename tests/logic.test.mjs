@@ -156,6 +156,38 @@ test('an empty or disabled plan reroutes nothing', () => {
   assert.equal(selectChain(disabled, { header: undefined, pending: undefined }), undefined)
 })
 
+test('a suppressed session takes no chain, whatever the scopes say', () => {
+  // `/compact-model none` records this flag; it must beat the session pin, the
+  // workspace chain and the global chain alike.
+  const config = normalizeConfig({
+    pressureRoutes: [route('g', 'global')],
+    switchRoutes: [route('g', 'global')],
+    workspaces: [{ path: 'E:\\Proj', pressureRoutes: [route('w', 'workspace')] }],
+  })
+  const override = normalizeSessionOverride({
+    suppressed: true,
+    pressureRoutes: [route('s', 'session')],
+    switchRoutes: [route('s', 'session')],
+  })
+  // The flag survives normalization; the routes it was recorded beside are kept
+  // as written, and `selectChain` is what makes the opt-out win.
+  assert.equal(override.suppressed, true)
+  const context = { cwd: 'E:\\Proj', header: route('a', 'old'), pending: route('b', 'new'), override }
+  assert.equal(selectChain(config, context), undefined)
+  assert.equal(selectChain(config, { ...context, pending: route('a', 'old') }), undefined)
+  // The same evidence without the flag still routes, so the test cannot pass
+  // for an unrelated reason.
+  assert.ok(selectChain(config, { ...context, override: undefined }) !== undefined)
+})
+
+test('a recorded suppression survives a resume, and off clears it', () => {
+  assert.deepEqual(normalizeSessionOverride({ suppressed: true }), { suppressed: true })
+  // `cleared: true` is what `/compact-model off` records; it carries no field,
+  // so the log read yields no override and the chains apply again.
+  assert.equal(normalizeSessionOverride({ cleared: true }), undefined)
+  assert.equal(normalizeSessionOverride({ suppressed: false }), undefined)
+})
+
 test('a route that cannot hold the prefix is reported, not attempted', () => {
   const decision = fitRoute(route('a', 'b'), {
     contextWindow: 200000,

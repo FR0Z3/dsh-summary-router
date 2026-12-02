@@ -217,6 +217,9 @@ function pick(sessionOverride, workspace, config, field) {
 export function normalizeSessionOverride(raw) {
   if (raw === null || typeof raw !== 'object') return undefined
   const override = {}
+  // `/compact-model none` opts this session out entirely: the recorded flag
+  // survives a resume, and no configured chain may reroute it afterwards.
+  if (raw.suppressed === true) override.suppressed = true
   if (raw.switchRoutes !== undefined && raw.switchRoutes !== null) {
     override.switchRoutes = normalizeRoutes(raw.switchRoutes)
   }
@@ -288,6 +291,8 @@ export function selectChain(config, context, forced) {
   const trigger = forced ?? classifyTrigger(context)
   const workspace = workspaceFor(config, context.cwd)
   const session = context.override
+  // A session that opted out takes no chain, at any scope.
+  if (session?.suppressed === true) return undefined
   const field = trigger === 'switch' ? 'switchRoutes' : 'pressureRoutes'
   const picked = pick(session, workspace, config, field)
   if (picked.value === null || picked.value === undefined) return undefined
