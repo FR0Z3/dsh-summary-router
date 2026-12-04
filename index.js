@@ -673,6 +673,18 @@ export function apply(ctx, rawConfig) {
       )
       return routeCompaction(ctx, config, { ...plan, chain }, options, state)
     }
+    // A different provider is the one case where we knowingly discard another
+    // layer's choice: cross-provider agreement cannot be assumed, and an
+    // unblocked switch is what this plugin exists for. Say so, otherwise the
+    // only trace is a compaction/summary naming a model nobody configured here.
+    if (committed !== undefined
+      && (requested.provider !== committed.provider || requested.model !== committed.model)
+      && requested.provider !== plan.chain[0].provider) {
+      ctx.logger.info(
+        `${SCOPE}: the caller's summary model ${routeLabel(requested)} was overridden by the configured chain `
+        + `(${plan.chain.map(routeLabel).join(' → ')}, ${scopeName(plan.source)}) — different provider`,
+      )
+    }
     return routeCompaction(ctx, config, plan, options, state)
   }, { global: true, prepend: true })
 

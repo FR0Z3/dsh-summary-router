@@ -245,6 +245,18 @@ test('a different-provider explicit choice is overridden by our chain', async ()
   fx.sessions.set('s1', sessionOf({ header: ['tianxun-1', 'flash'] }))
   await summarize(fx, { provider: 'guard-cheap', model: 'g1' })
   assert.deepEqual(fx.calls.map(call => call.provider), ['router-cheap'])
+  // The override is deliberate, but it must not be silent: the only other trace
+  // is a compaction/summary naming a model nobody configured in this plugin.
+  assert.match(fx.logs.join('\n'),
+    /the caller's summary model guard-cheap\/g1 was overridden by the configured chain \(router-cheap\/r1, global\) — different provider/)
+})
+
+test('a same-provider caller choice is kept without an override note', async () => {
+  const fx = harness({ pressureRoutes: [{ provider: 'router-cheap', model: 'r1' }] })
+  fx.sessions.set('s1', sessionOf({ header: ['tianxun-1', 'flash'] }))
+  await summarize(fx, { provider: 'router-cheap', model: 'caller-model' })
+  assert.equal(fx.calls[0].model, 'caller-model', 'same provider keeps the caller first')
+  assert.doesNotMatch(fx.logs.join('\n'), /was overridden by the configured chain/)
 })
 
 test('a summary another component already committed to a route is left alone', async () => {
