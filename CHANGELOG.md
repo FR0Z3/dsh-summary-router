@@ -6,6 +6,7 @@
 - Read the model catalog from the `models` Remote namespace (`remote.models.catalog()`), falling back to `remote.session.modelCatalog()` on a 0.2 host. The settings page had been falling back to text fields on 0.3.
 - Read the pending session route through `sessionProjections.getProjections`, falling back to the deprecated `snapshot` on a 0.2 host.
 - Claim `engines.dsh >= 0.2.2-rc.5 < 0.4.0-0` and the matching session packages; releases below `0.2.2-rc.5` are no longer supported.
+- Read the model catalog through every candidate namespace, not just the first one that exposes a method: models may exist and still fail (or answer empty) on a host whose legacy session route works, and both the { ok, value } envelope and a bare catalog body are accepted. Add three client tests for that order.
 - Add `/compact-model disable`, the real per-session opt-out. `/compact-model off` only clears the session override, so the workspace and global chains still applied, which reads as "off did nothing" when a chain is configured for the workspace. `off` now names the route the next summary will actually use and points at `disable`; `disable` records a `suppressed` flag that makes every chain scope yield for that session, and it survives a resume.
 
 ## 0.5.0

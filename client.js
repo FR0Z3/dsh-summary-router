@@ -238,41 +238,70 @@ window.__ModuleLoader__.load({
     const EMPTY_CATALOG = { status: 'loading', groups: [], failures: [] }
 
     /**
-     * The catalog call this client exposes.
+     * The catalog calls this client exposes, preferred namespace first.
      *
      * 0.3.0 moved the catalog out of the `session` namespace into `models`
      * (upgrade guide `models-remote`), so both layouts are probed and read
      * through `ctx.get`: the panel still registers on a client that serves
      * neither and falls back to the text fields.
      */
-    function catalogCallOf(ctx) {
+    function catalogCalls(ctx) {
+      const calls = []
       for (const candidate of [getOptional(ctx, 'remote.models'), getOptional(ctx, 'remote')?.models]) {
         const models = candidate?.models ?? candidate
-        if (typeof models?.catalog === 'function') return () => models.catalog()
+        if (typeof models?.catalog === 'function') calls.push(() => models.catalog())
       }
       for (const key of ['remote.session', 'remote']) {
         const candidate = getOptional(ctx, key)
         const session = candidate?.session ?? candidate
-        if (typeof session?.modelCatalog === 'function') return () => session.modelCatalog()
+        if (typeof session?.modelCatalog === 'function') calls.push(() => session.modelCatalog())
       }
-      return undefined
+      return calls
+    }
+
+    /**
+     * Read one Remote answer as a catalog.
+     *
+     * The shipped Remote envelopes carry `{ ok, value }`, but a namespace can
+     * also answer with the payload itself, so both shapes are accepted instead
+     * of declaring a healthy route broken.
+     */
+    function catalogOf(result) {
+      if (result === null || typeof result !== 'object') return { reason: 'the Remote answered with no payload' }
+      if (result.ok === true) {
+        const value = result.value
+        if (value === null || typeof value !== 'object') return { reason: 'the answer carried no catalog value' }
+        return { value }
+      }
+      if (result.ok === false) {
+        return { reason: result.error?.message ?? result.error?.code ?? 'the Remote refused the read' }
+      }
+      return Array.isArray(result.groups) ? { value: result } : { reason: 'the answer was not a model catalog' }
     }
 
     async function loadCatalog(ctx) {
-      const callCatalog = catalogCallOf(ctx)
-      if (callCatalog === undefined) {
+      const calls = catalogCalls(ctx)
+      if (calls.length === 0) {
         return { unavailable: true, groups: [], failures: [] }
       }
-      try {
-        const result = await callCatalog()
-        if (result?.ok !== true) {
-          return { failed: true, reason: result?.error?.message, groups: [], failures: [] }
+      // A namespace can exist and still fail — a 0.3 host whose `models` route
+      // errors while the legacy `session` route works. Every candidate is tried
+      // before the panel reports that the catalog could not be read.
+      let reason
+      for (const call of calls) {
+        try {
+          const catalog = catalogOf(await call())
+          if (catalog.value === undefined) {
+            reason = catalog.reason
+            continue
+          }
+          const { groups = [], failures = [], default: defaultSelection } = catalog.value
+          return { groups, failures, defaultSelection }
+        } catch (error) {
+          reason = String(error?.message ?? error)
         }
-        const { groups = [], failures = [], default: defaultSelection } = result.value ?? {}
-        return { groups, failures, defaultSelection }
-      } catch (error) {
-        return { failed: true, reason: String(error?.message ?? error), groups: [], failures: [] }
       }
+      return { failed: true, reason, groups: [], failures: [] }
     }
 
     /**

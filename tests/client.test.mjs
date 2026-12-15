@@ -601,3 +601,50 @@ test('the visible caption is hidden from assistive tech so the switch is read on
   const switches = root.root.findAll(node => node.props && node.props.role === 'switch')
   assert.ok(switches.every(node => typeof node.props['aria-label'] === 'string'))
 })
+test('a failing models namespace falls back to the legacy session catalog', async () => {
+  const legacy = {
+    groups: [{ id: 'legacy', name: 'Legacy', models: [{ id: 'old', name: 'Old' }] }],
+    failures: [],
+  }
+  const { root, writes } = await mountClient({
+    enabled: true, pressureRoutes: [], switchRoutes: [], workspaces: [],
+  }, {
+    // The 0.3 namespace exists but its route errors; the 0.2 one still works.
+    models: () => ({ catalog: async () => { throw new Error('models route down') } }),
+    catalog: legacy,
+  })
+  assert.ok(!textOf(root).includes('modelsUnavailable'), 'the legacy route served the catalog')
+  assert.ok(!textOf(root).includes('modelsFailed'), 'a healthy fallback is not reported as a failure')
+  const add = root.root.findAll(node => node.type === 'button' && node.children.join('').includes('addRoute'))
+  await act(async () => { add[0].props.onClick() })
+  assert.deepEqual(writes[0].ops[0].value, [{ provider: 'legacy', model: 'old' }])
+})
+
+test('a bare catalog body is accepted as well as the ok envelope', async () => {
+  const { root, writes } = await mountClient({
+    enabled: true, pressureRoutes: [], switchRoutes: [], workspaces: [],
+  }, {
+    // Some adapters answer with the payload itself instead of { ok, value }.
+    models: () => ({ catalog: async () => CATALOG }),
+  })
+  assert.ok(!textOf(root).includes('modelsFailed'), 'the bare payload is a catalog, not a failure')
+  const add = root.root.findAll(node => node.type === 'button' && node.children.join('').includes('addRoute'))
+  await act(async () => { add[0].props.onClick() })
+  assert.deepEqual(writes[0].ops[0].value, [{ provider: 'openai', model: 'gpt-6' }])
+})
+
+test('an empty answer from the preferred namespace still tries the legacy one', async () => {
+  const legacy = {
+    groups: [{ id: 'legacy', name: 'Legacy', models: [{ id: 'old', name: 'Old' }] }],
+    failures: [],
+  }
+  const { root, writes } = await mountClient({
+    enabled: true, pressureRoutes: [], switchRoutes: [], workspaces: [],
+  }, {
+    models: () => ({ catalog: async () => ({ ok: true }) }),
+    catalog: legacy,
+  })
+  const add = root.root.findAll(node => node.type === 'button' && node.children.join('').includes('addRoute'))
+  await act(async () => { add[0].props.onClick() })
+  assert.deepEqual(writes[0].ops[0].value, [{ provider: 'legacy', model: 'old' }])
+})
