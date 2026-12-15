@@ -29,7 +29,7 @@ It does not decide **when** compaction happens, change any threshold, or act as 
 
 Install `github:FR0Z3/dsh-summary-router` from the DSH plugins page (or point a `link:` spec at a local checkout while developing), enable it, then refresh the page once so the client bundle loads.
 
-Requires DSH `0.2.2-rc.1` or newer and Node `22.19`+ (developed against DSH `0.2.2-rc.5`). The panel lives under **Settings → Summary router**; the plugin detail page's config tab shows the same panel.
+Requires DSH `0.2.2-rc.5` through `0.3.x` and Node `22.19`+ (verified on DSH `0.2.2-rc.5` and `0.3.0-rc.2`; DSH itself requires Node `24.22.3`+ from `0.3.0`). The panel lives under **Settings → Summary router**; the plugin detail page's config tab shows the same panel.
 
 ## Usage
 

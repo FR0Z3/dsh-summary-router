@@ -75,7 +75,7 @@ const options = { provider, model, messages, maxTokens, sessionId, purpose: 'com
 
 ## 兼容性
 
-- 需要 DSH `0.2.2-rc.1` 及以上；开发验证于 `0.2.2-rc.5`。
+- 需要 DSH `0.2.2-rc.5` 到 `0.3.x`；验证于 `0.2.2-rc.5` 与 `0.3.0-rc.2`。两代宿主的差异按能力探测处理：插件记录写入器优先从 `@deepseek-ai/dsh-session-store` 取，取不到再退回 `@deepseek-ai/dsh-session`；模型目录优先读 `models` Remote，退回旧的 `session` 命名空间；投影优先读 `getProjections`，退回 `snapshot`。
 - 与其他压缩后端共存：只要摘要调用经由 `ctx.llm.stream` 且带 `compaction` 标记，插件都能接管。
 - 可选依赖 BetterSidebar：存在时注册一个标签页，不存在时跳过。
 
