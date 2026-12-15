@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Run on every DSH release from `0.2.2-rc.5` through `0.3.x`, including `0.3.0-rc.2`. `0.2.3-alpha.3` moved `appendPluginRecord` from `@deepseek-ai/dsh-session` to `@deepseek-ai/dsh-session-store`; the old lazy import yielded `undefined` and the swallowed `TypeError` left every `/compact-model` pin unpersisted on a 0.3 host. The writer is now resolved from both packages, newest layout first.
+- Read the model catalog from the `models` Remote namespace (`remote.models.catalog()`), falling back to `remote.session.modelCatalog()` on a 0.2 host. The settings page had been falling back to text fields on 0.3.
+- Read the pending session route through `sessionProjections.getProjections`, falling back to the deprecated `snapshot` on a 0.2 host.
+- Claim `engines.dsh >= 0.2.2-rc.5 < 0.4.0-0` and the matching session packages; releases below `0.2.2-rc.5` are no longer supported.
 - Add `/compact-model disable`, the real per-session opt-out. `/compact-model off` only clears the session override, so the workspace and global chains still applied, which reads as "off did nothing" when a chain is configured for the workspace. `off` now names the route the next summary will actually use and points at `disable`; `disable` records a `suppressed` flag that makes every chain scope yield for that session, and it survives a resume.
 
 ## 0.5.0

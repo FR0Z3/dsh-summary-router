@@ -27,6 +27,7 @@ async function mountClient(value = {}, options = {}) {
     writable = true,
     catalog,
     remote,
+    models,
     answer = async () => true,
   } = options
   const writes = []
@@ -81,6 +82,10 @@ async function mountClient(value = {}, options = {}) {
     get: key => {
       if (key === 'configForms') {
         return { get: id => (id === `include:${NS}` || id === NS ? store : undefined) }
+      }
+      if (key === 'remote.models') {
+        // The 0.3 namespace; a test may serve it, bare or wrapped.
+        return models === undefined ? undefined : models()
       }
       if (key === 'remote.session' || key === 'remote') {
         // `remote` lets a test serve the service late; the default answers from
@@ -524,6 +529,41 @@ test('an unavailable catalog retries once when the remote appears', async () => 
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 1700)) })
   assert.ok(!textOf(root).includes('modelsUnavailable'), 'the retry picks the service up')
   assert.ok(textOf(root).includes('modelsCount'))
+})
+
+test('the catalog is read through the models Remote', async () => {
+  const { root, writes } = await mountClient({
+    enabled: true, pressureRoutes: [], switchRoutes: [], workspaces: [],
+  }, {
+    // 0.3.0 moved the catalog out of the session namespace; the Host serves the
+    // namespace bare on `ctx.get('remote.models')`.
+    models: () => ({ catalog: async () => ({ ok: true, value: CATALOG }) }),
+  })
+  assert.ok(!textOf(root).includes('modelsUnavailable'), 'the models namespace served the catalog')
+  const add = root.root.findAll(node => node.type === 'button' && node.children.join('').includes('addRoute'))
+  await act(async () => { add[0].props.onClick() })
+  assert.deepEqual(writes[0].ops[0].value, [{ provider: 'openai', model: 'gpt-6' }])
+  assert.ok(root.root.findAllByType('select').length >= 2, 'the added route uses the pickers')
+})
+
+test('the models Remote wins over the legacy session catalog', async () => {
+  const legacy = {
+    groups: [{ id: 'legacy', name: 'Legacy', models: [{ id: 'old', name: 'Old' }] }],
+    failures: [],
+  }
+  const { root, writes } = await mountClient({
+    enabled: true, pressureRoutes: [], switchRoutes: [], workspaces: [],
+  }, {
+    // Some adapters hand the namespace back under its own name.
+    models: () => ({ models: { catalog: async () => ({ ok: true, value: CATALOG }) } }),
+    catalog: legacy,
+  })
+  const add = root.root.findAll(node => node.type === 'button' && node.children.join('').includes('addRoute'))
+  await act(async () => { add[0].props.onClick() })
+  assert.deepEqual(writes[0].ops[0].value, [{ provider: 'openai', model: 'gpt-6' }])
+  const provider = root.root.find(node => node.type === 'select'
+    && node.props['aria-label'] === 'provider chainPressure 1')
+  assert.deepEqual(provider.findAllByType('option').map(option => option.props.value), ['', 'openai', 'anthropic'])
 })
 
 test('a thrown write settles its edit and the queue keeps going', async () => {

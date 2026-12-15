@@ -8,6 +8,22 @@ const install = process.env.DSH_INSTALL_DIR
 const useInstalled = Boolean(install) && (process.versions.electron !== undefined || !install.includes('.asar'))
 
 /**
+ * This file drives the shipped compaction backend through a Session it builds
+ * itself, so it needs the pre-0.2.3 construction API (`Session.create`). From
+ * 0.2.3-alpha.3 a Session is built from writable session data and the backend's
+ * wiring moved with it; `live-seam.test.mjs` covers those releases instead.
+ * Keep both: the deep check below is what proves the fallback chain survives a
+ * real 429 inside the switch transaction.
+ */
+let legacySessionApi = false
+if (useInstalled) {
+  const probe = createRequire(`${install}/package.json`)
+  const sessionPkg = await import(pathToFileURL(probe.resolve('@deepseek-ai/dsh-session')))
+  legacySessionApi = typeof sessionPkg.Session?.create === 'function'
+}
+const skip = !useInstalled || !legacySessionApi
+
+/**
  * One real `agent/request` waterfall over the installed packages.
  *
  * The shipped Basic backend owns the model-switch compaction, and the router
@@ -118,7 +134,7 @@ async function mount(target, config = {}) {
   return fiber
 }
 
-test('installed DSH: a 429 on the switch summary falls through to the chain', { skip: !useInstalled }, async () => {
+test('installed DSH: a 429 on the switch summary falls through to the chain', { skip }, async () => {
   const fx = await run({ summaryFailure: 'rate-limit' })
   const fiber = await mount(fx, { switchSessionFirst: true })
   try {
@@ -134,7 +150,7 @@ test('installed DSH: a 429 on the switch summary falls through to the chain', { 
   }
 })
 
-test('installed DSH: a 500 on the switch summary also falls through', { skip: !useInstalled }, async () => {
+test('installed DSH: a 500 on the switch summary also falls through', { skip }, async () => {
   const fx = await run({ summaryFailure: 'server-error' })
   const fiber = await mount(fx, { switchSessionFirst: true })
   try {
@@ -146,7 +162,7 @@ test('installed DSH: a 500 on the switch summary also falls through', { skip: !u
   }
 })
 
-test('installed DSH: a summary call that throws instead of streaming still falls through', { skip: !useInstalled }, async () => {
+test('installed DSH: a summary call that throws instead of streaming still falls through', { skip }, async () => {
   const fx = await run({ summaryThrows: true })
   const fiber = await mount(fx, { switchSessionFirst: true })
   try {
@@ -159,7 +175,7 @@ test('installed DSH: a summary call that throws instead of streaming still falls
   }
 })
 
-test('installed DSH: skipping the session route costs no failing attempt', { skip: !useInstalled }, async () => {
+test('installed DSH: skipping the session route costs no failing attempt', { skip }, async () => {
   const fx = await run({ summaryFailure: 'rate-limit' })
   const fiber = await mount(fx, { switchSessionFirst: false })
   try {
@@ -171,7 +187,7 @@ test('installed DSH: skipping the session route costs no failing attempt', { ski
   }
 })
 
-test('installed DSH: the caller\'s same-provider summary model is kept first', { skip: !useInstalled }, async () => {
+test('installed DSH: the caller\'s same-provider summary model is kept first', { skip }, async () => {
   // A configured summarization route on the real backend is exactly how the
   // surcharge guard picks a per-rule model, so this is the coexistence case.
   const fx = await run({
@@ -193,7 +209,7 @@ test('installed DSH: the caller\'s same-provider summary model is kept first', {
   }
 })
 
-test('installed DSH: a different-provider summary choice is overridden by our chain', { skip: !useInstalled }, async () => {
+test('installed DSH: a different-provider summary choice is overridden by our chain', { skip }, async () => {
   const fx = await run({
     summaryFailure: 'rate-limit',
     engineSummary: { provider: 'sane', model: 'from-guard' },
@@ -211,7 +227,7 @@ test('installed DSH: a different-provider summary choice is overridden by our ch
   }
 })
 
-test('installed DSH: without the router the same 429 blocks the switch', { skip: !useInstalled }, async () => {
+test('installed DSH: without the router the same 429 blocks the switch', { skip }, async () => {
   const fx = await run({ summaryFailure: 'rate-limit' })
   await assert.rejects(fx.switchRequest(), error => /MODEL_SWITCH_COMPACTION_FAILED/.test(error?.code ?? '')
     || /Cannot switch to/.test(error?.message ?? ''))

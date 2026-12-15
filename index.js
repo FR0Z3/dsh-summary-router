@@ -188,12 +188,18 @@ function routesOf(ctx, session) {
     : { provider: header.provider, model: header.model }
   let pending
   const projections = ctx.get('sessionProjections')
-  if (projections !== undefined && typeof projections.snapshot === 'function') {
+  // From 0.2.3-alpha.4 `snapshot` is deprecated in favour of `getProjections`
+  // (upgrade guide `session-state-map`); a 0.2.2 host only has the former, and
+  // both return the same `{ values }` snapshot.
+  const readProjections = typeof projections?.getProjections === 'function'
+    ? projections.getProjections
+    : projections?.snapshot
+  if (typeof readProjections === 'function') {
     try {
       // The wire view exposes `next` (pending, else last used) and never the
       // internal pending field; `next` is only a pending route when it actually
       // differs from the committed one.
-      const view = projections.snapshot(session, ['modelSelection'])?.values?.modelSelection
+      const view = readProjections.call(projections, session, ['modelSelection'])?.values?.modelSelection
       const next = view?.next ?? undefined
       if (next !== undefined && committed !== undefined
         && (next.provider !== committed.provider || next.model !== committed.model)) {
@@ -218,11 +224,62 @@ function routesOf(ctx, session) {
 }
 
 /**
- * Record the per-session selection in the log.
+ * Packages that have exported `appendPluginRecord`, newest release first.
+ *
+ * Through 0.2.2-rc.5 the writer lives in `@deepseek-ai/dsh-session`. From
+ * 0.2.3-alpha.3 that package is a library and the writer moved to
+ * `@deepseek-ai/dsh-session-store` (upgrade guide `session-store-package`).
+ * A 0.2.x profile has no store package, and a 0.3.x one still resolves the
+ * library without the writer, so the probe tries both layouts.
+ */
+const RECORD_SPECIFIERS = ['@deepseek-ai/dsh-session-store', '@deepseek-ai/dsh-session']
+
+/** Test seam: resolves one module specifier, so a test can shape both layouts. */
+let recordModuleLoader = specifier => import(specifier)
+
+/** The writer this installation exports; `null` once a probe found none. */
+let recordAppender
+
+/** Replace the module loader (tests only); also forgets the last resolution. */
+export function setRecordModuleLoader(loader) {
+  recordModuleLoader = loader ?? (specifier => import(specifier))
+  recordAppender = undefined
+}
+
+/**
+ * Find the plugin-record writer on this DSH release.
+ *
+ * The import stays lazy so the host half still loads in a profile that
+ * resolves the session packages differently, and one failed probe is
+ * remembered: within one installation the module layout cannot change.
+ *
+ * @returns the writer, or undefined when this installation exports none.
+ */
+export async function resolveAppendPluginRecord() {
+  if (recordAppender !== undefined) return recordAppender ?? undefined
+  for (const specifier of RECORD_SPECIFIERS) {
+    let loaded
+    try {
+      loaded = await recordModuleLoader(specifier)
+    } catch {
+      continue // this release does not carry the package
+    }
+    if (typeof loaded?.appendPluginRecord === 'function') {
+      recordAppender = loaded.appendPluginRecord
+      return recordAppender
+    }
+  }
+  recordAppender = null
+  return undefined
+}
+
+/**
+ * Record the per-session selection in the log, best effort.
  *
  * `appendPluginRecord` marks the event ignorable, which is what keeps a log
- * containing an unknown type replayable; it is imported lazily so the host half
- * still loads in a profile that resolves the session package differently.
+ * containing an unknown type replayable.
+ *
+ * @returns whether the record reached the log.
  */
 async function appendRecord(ctx, session, type, data) {
   try {
@@ -230,8 +287,12 @@ async function appendRecord(ctx, session, type, data) {
       recordWriter(session, type, data)
       return true
     }
-    const { appendPluginRecord } = await import('@deepseek-ai/dsh-session')
-    appendPluginRecord(session, type, data)
+    const write = await resolveAppendPluginRecord()
+    if (write === undefined) {
+      ctx.logger.warn(`${SCOPE}: this DSH release exports no plugin-record writer; "${type}" was not persisted`)
+      return false
+    }
+    write(session, type, data)
     return true
   } catch (error) {
     ctx.logger.warn(`${SCOPE}: could not record "${type}" (${errorMessage(error)})`)
