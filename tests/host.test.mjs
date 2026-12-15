@@ -86,14 +86,17 @@ const rateLimit = () => ({
   reason: { kind: 'error', failure: { code: 'RATE_LIMIT', message: '429 rate limit reached' } },
 })
 
-/** A session whose committed route and pending selection the test controls. */
-function sessionOf({ id = 's1', cwd = 'E:\\Misc\\Proj', header = ['a', 'old'], pending } = {}) {
+/** A session whose committed route, pending selection and plugin records the test controls. */
+function sessionOf({ id = 's1', cwd = 'E:\\Misc\\Proj', header = ['a', 'old'], pending, records = [] } = {}) {
   const events = [{
     type: 'request/header',
     seq: 10,
     data: { header: { config: { provider: header[0], model: header[1] } } },
   }]
   if (pending !== undefined) events.push({ type: 'model/selection', seq: 11, data: pending })
+  for (const record of records) {
+    events.push({ type: 'plugin:dsh-summary-router/selected', seq: events.length + 10, data: record })
+  }
   return {
     id,
     header: { cwd },
@@ -717,6 +720,27 @@ test('a release that exports no record writer degrades to an unpersisted pin', a
   } finally {
     setRecordModuleLoader(undefined)
   }
+})
+
+test('a cleared session record stops rerouting after resume', async () => {
+  const pin = {
+    switchRoutes: [{ provider: 'pinned', model: 'model' }],
+    pressureRoutes: [{ provider: 'pinned', model: 'model' }],
+    sessionFirst: false,
+  }
+  const pinned = harness({ pressureRoutes: [] })
+  pinned.sessions.set('s1', sessionOf({ records: [pin] }))
+  const routed = await summarize(pinned)
+  assert.equal(routed.defaultCalled.value, false)
+  assert.equal(pinned.calls[0].provider, 'pinned')
+
+  // A resumed plugin instance reads the log again: the later `cleared` record
+  // must win, not the pin it was written to overrule.
+  const cleared = harness({ pressureRoutes: [] })
+  cleared.sessions.set('s1', sessionOf({ records: [pin, { cleared: true }] }))
+  const fallback = await summarize(cleared)
+  assert.equal(fallback.defaultCalled.value, true, 'the default DSH route is used again')
+  assert.equal(cleared.calls.length, 0)
 })
 
 test('a finished compaction records the model that wrote its summary', async () => {
