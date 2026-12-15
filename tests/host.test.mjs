@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { apply, setAnnounceFactory, setRecordWriter } from '../index.js'
+import {
+  apply,
+  resolveAppendPluginRecord,
+  setAnnounceFactory,
+  setRecordModuleLoader,
+  setRecordWriter,
+} from '../index.js'
 
 /** Build a stub host exposing exactly the seams `apply` registers on. */
 function harness(config, services = {}) {
@@ -40,7 +46,11 @@ function harness(config, services = {}) {
     llm,
     sessions: { get: id => sessions.get(id) },
     agents: { get: () => ({ inject: message => injected.push(message) }) },
-    get: key => (key === 'tokenMeter' ? meter : undefined),
+    get: key => {
+      if (key === 'tokenMeter') return meter
+      if (key === 'sessionProjections') return services.projections
+      return undefined
+    },
     on(name, handler) {
       const list = hooks.get(name) ?? []
       list.push(handler)
@@ -140,6 +150,64 @@ test('a switch attempts the session route first and falls back on failure', asyn
   // The partial output of the failed attempt is never forwarded.
   assert.deepEqual(result.chunks.filter(chunk => chunk.type === 'text-delta').map(chunk => chunk.text), ['sum'])
   assert.equal(fx.warnings.length, 1)
+})
+
+test('the pending route is read through getProjections on a 0.3 host', async () => {
+  const reads = []
+  const fx = harness(
+    { switchRoutes: [{ provider: 'safe', model: 'big' }], switchSessionFirst: true },
+    {
+      // 0.2.3-alpha.4 deprecated `snapshot` without changing the value it
+      // returns; a 0.3 host must be read through the new name.
+      projections: {
+        getProjections: (session, keys) => {
+          reads.push(keys)
+          return { values: { modelSelection: { next: { provider: 'b', model: 'new' } } } }
+        },
+        snapshot: () => { throw new Error('the deprecated read must not run') },
+      },
+      stream: options => (options.provider === 'a' ? [rateLimit()] : [finish('stop')]),
+    },
+  )
+  // The log carries no pending selection, so only the projection can turn this
+  // summary into the model-switch one.
+  fx.sessions.set('s1', sessionOf())
+  await summarize(fx)
+  assert.deepEqual(fx.calls.map(call => `${call.provider}/${call.model}`), ['a/old', 'safe/big'])
+  assert.deepEqual(reads, [['modelSelection']])
+})
+
+test('a 0.2 host without getProjections still reads the snapshot', async () => {
+  const reads = []
+  const fx = harness(
+    { switchRoutes: [{ provider: 'safe', model: 'big' }], switchSessionFirst: true },
+    {
+      projections: {
+        snapshot: (session, keys) => {
+          reads.push(keys)
+          return { values: { modelSelection: { next: { provider: 'b', model: 'new' } } } }
+        },
+      },
+      stream: options => (options.provider === 'a' ? [rateLimit()] : [finish('stop')]),
+    },
+  )
+  fx.sessions.set('s1', sessionOf())
+  await summarize(fx)
+  assert.deepEqual(fx.calls.map(call => `${call.provider}/${call.model}`), ['a/old', 'safe/big'])
+  assert.deepEqual(reads, [['modelSelection']])
+})
+
+test('an unreadable projection falls back to the session log', async () => {
+  const fx = harness(
+    { switchRoutes: [{ provider: 'safe', model: 'big' }], switchSessionFirst: true },
+    {
+      projections: { getProjections: () => { throw new Error('no projection provider') } },
+      stream: options => (options.provider === 'a' ? [rateLimit()] : [finish('stop')]),
+    },
+  )
+  fx.sessions.set('s1', sessionOf({ pending: { provider: 'b', model: 'new' } }))
+  await summarize(fx)
+  assert.deepEqual(fx.calls.map(call => `${call.provider}/${call.model}`), ['a/old', 'safe/big'])
 })
 
 test('a route whose window cannot hold the prefix is skipped, not attempted', async () => {
@@ -569,6 +637,86 @@ test('the session command pins a route and clears it again', async () => {
   const status = await command.handler({ agent: { session }, rawInput: '' })
   assert.equal(status.kind, 'success')
   assert.match(status.text, /pressure/)
+})
+
+test('the record writer comes from the store package on a 0.3 module split', async () => {
+  // The seam above defaults to the real lazy import; a writer left over
+  // from an earlier test would answer before the probe does.
+  setRecordWriter(undefined)
+  const records = []
+  const storeWriter = (session, type, data) => records.push({ source: 'store', type, data })
+  const libraryWriter = (session, type, data) => records.push({ source: 'library', type, data })
+  // 0.3 still resolves the library; it simply no longer exports the writer.
+  setRecordModuleLoader(specifier => (specifier === '@deepseek-ai/dsh-session-store'
+    ? { appendPluginRecord: storeWriter }
+    : { appendPluginRecord: libraryWriter, Session: class {} }))
+  try {
+    assert.equal(await resolveAppendPluginRecord(), storeWriter, 'the newest layout wins')
+    const fx = harness({ pressureRoutes: [] })
+    const session = sessionOf()
+    fx.sessions.set('s1', session)
+    const command = fx.commands.find(definition => definition.name === 'compact-model')
+    const pinned = await command.handler({ agent: { session }, rawInput: 'cheap/small', signal: undefined })
+    assert.equal(pinned.kind, 'success')
+    assert.ok(!pinned.text.includes('Not persisted'), pinned.text)
+    assert.deepEqual(records.map(record => record.source), ['store'])
+    assert.equal(records[0].type, 'plugin:dsh-summary-router/selected')
+  } finally {
+    setRecordModuleLoader(undefined)
+  }
+})
+
+test('the record writer falls back to the session package on a 0.2 host', async () => {
+  // The seam above defaults to the real lazy import; a writer left over
+  // from an earlier test would answer before the probe does.
+  setRecordWriter(undefined)
+  const records = []
+  const libraryWriter = (session, type, data) => records.push({ type, data })
+  setRecordModuleLoader(specifier => {
+    // 0.2.x has no store package at all.
+    if (specifier === '@deepseek-ai/dsh-session-store') {
+      throw Object.assign(new Error('Cannot find package'), { code: 'ERR_MODULE_NOT_FOUND' })
+    }
+    return { appendPluginRecord: libraryWriter }
+  })
+  try {
+    assert.equal(await resolveAppendPluginRecord(), libraryWriter)
+    const fx = harness({ pressureRoutes: [] })
+    const session = sessionOf()
+    fx.sessions.set('s1', session)
+    const command = fx.commands.find(definition => definition.name === 'compact-model')
+    const pinned = await command.handler({ agent: { session }, rawInput: 'cheap/small', signal: undefined })
+    assert.equal(pinned.kind, 'success')
+    assert.ok(!pinned.text.includes('Not persisted'), pinned.text)
+    assert.deepEqual(records[0].data, {
+      switchRoutes: [{ provider: 'cheap', model: 'small' }],
+      pressureRoutes: [{ provider: 'cheap', model: 'small' }],
+      sessionFirst: false,
+    })
+  } finally {
+    setRecordModuleLoader(undefined)
+  }
+})
+
+test('a release that exports no record writer degrades to an unpersisted pin', async () => {
+  // The seam above defaults to the real lazy import; a writer left over
+  // from an earlier test would answer before the probe does.
+  setRecordWriter(undefined)
+  setRecordModuleLoader(() => {
+    throw Object.assign(new Error('Cannot find package'), { code: 'ERR_MODULE_NOT_FOUND' })
+  })
+  try {
+    const fx = harness({ pressureRoutes: [] })
+    const session = sessionOf()
+    fx.sessions.set('s1', session)
+    const command = fx.commands.find(definition => definition.name === 'compact-model')
+    const pinned = await command.handler({ agent: { session }, rawInput: 'cheap/small', signal: undefined })
+    assert.equal(pinned.kind, 'success', 'the pin still applies to this session')
+    assert.match(pinned.text, /Not persisted/)
+    assert.ok(fx.warnings.some(line => /no plugin-record writer/.test(line)), fx.warnings.join('\n'))
+  } finally {
+    setRecordModuleLoader(undefined)
+  }
 })
 
 test('a finished compaction records the model that wrote its summary', async () => {
