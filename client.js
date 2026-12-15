@@ -237,22 +237,34 @@ window.__ModuleLoader__.load({
     /** The live model catalog, read through the Host Remote the page already holds. */
     const EMPTY_CATALOG = { status: 'loading', groups: [], failures: [] }
 
-    function remoteOf(ctx) {
+    /**
+     * The catalog call this client exposes.
+     *
+     * 0.3.0 moved the catalog out of the `session` namespace into `models`
+     * (upgrade guide `models-remote`), so both layouts are probed and read
+     * through `ctx.get`: the panel still registers on a client that serves
+     * neither and falls back to the text fields.
+     */
+    function catalogCallOf(ctx) {
+      for (const candidate of [getOptional(ctx, 'remote.models'), getOptional(ctx, 'remote')?.models]) {
+        const models = candidate?.models ?? candidate
+        if (typeof models?.catalog === 'function') return () => models.catalog()
+      }
       for (const key of ['remote.session', 'remote']) {
         const candidate = getOptional(ctx, key)
         const session = candidate?.session ?? candidate
-        if (typeof session?.modelCatalog === 'function') return session
+        if (typeof session?.modelCatalog === 'function') return () => session.modelCatalog()
       }
       return undefined
     }
 
     async function loadCatalog(ctx) {
-      const remote = remoteOf(ctx)
-      if (typeof remote?.modelCatalog !== 'function') {
+      const callCatalog = catalogCallOf(ctx)
+      if (callCatalog === undefined) {
         return { unavailable: true, groups: [], failures: [] }
       }
       try {
-        const result = await remote.modelCatalog()
+        const result = await callCatalog()
         if (result?.ok !== true) {
           return { failed: true, reason: result?.error?.message, groups: [], failures: [] }
         }
@@ -267,10 +279,10 @@ window.__ModuleLoader__.load({
      * Load the catalog once per mount; the explicit reload button covers a
      * provider added later.
      *
-     * The `remote` service is read through `ctx.get` rather than declared as an
-     * injection, so the panel still registers on a client that lacks it. That
-     * costs one retry: a service that lands after the mount would otherwise
-     * leave the pickers in text mode until the panel is reopened.
+     * The Remote namespaces are read through `ctx.get` rather than declared as
+     * an injection, so the panel still registers on a client that lacks them.
+     * That costs one retry: a namespace that lands after the mount would
+     * otherwise leave the pickers in text mode until the panel is reopened.
      */
     function useCatalog(ctx) {
       const [catalog, setCatalog] = React.useState(EMPTY_CATALOG)
